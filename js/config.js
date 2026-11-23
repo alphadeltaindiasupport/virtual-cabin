@@ -72,10 +72,13 @@ export const CONFIG = {
   turbulence: {
     intensityMultiplier: { light: 1, moderate: 2, severe: 3.5 },
     // Change between consecutive navlog fixes that flags the leg between them.
-    windDeltaKt: { light: 25, moderate: 40, severe: 60 }, // vector difference of the winds
-    isaDevDeltaC: { light: 4, moderate: 6, severe: 9 }, // jump in temperature deviation from ISA
+    windDeltaKt: { light: 30, moderate: 45, severe: 75 }, // vector difference of the winds
+    isaDevDeltaC: { light: 5, moderate: 7, severe: 10 }, // jump in temperature deviation from ISA
     shear: { light: 5, moderate: 7, severe: 9 }, // SimBrief's per-fix wind shear value
-    maxAltDiffFt: 4000, // ignore wind/temp jumps across big altitude changes (normal in climb/descent)
+    maxAltDiffFt: 2000, // ignore wind/temp jumps across big altitude changes (normal in climb/descent)
+    segmentMinMin: 5, // a flagged leg becomes a bumpy window of at least this length...
+    segmentMaxMin: 20, // ...and at most this, centred on the middle of the leg
+    mergeGapMin: 3, // flagged windows closer than this merge into one segment
     beltOffToleranceSec: 30, // sign off for less than this inside a segment is forgiven
     departureSegmentMin: 8, // gusty/convective origin weather affects the first minutes after takeoff
     // METAR rules (origin → after takeoff, destination → during final approach)
