@@ -96,7 +96,8 @@ export function startBoarding(state, now) {
   state.lastTick = now;
   state.belt.log.push({ at: now, on: false, auto: state.belt.auto });
   const events = [];
-  emit(state, events, now, 'info', `Boarding ${state.pax.total} passengers for ${state.ofp.destination.name}.`);
+  const dest = String(state.ofp.destination.name || state.ofp.destination.icao).toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
+  emit(state, events, now, 'info', `Boarding ${state.pax.total} passengers for ${dest}.`);
   applyAutoBelt(state, now, events);
   return events;
 }
