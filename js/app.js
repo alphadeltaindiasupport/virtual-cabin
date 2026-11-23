@@ -28,6 +28,15 @@ let lastAnnouncement = null;
 let lastSave = 0;
 let dueNotified = '';
 let wakeLock = null;
+let logbookCache = null; // parsed logbook; reset whenever it changes
+
+function logbookList() {
+  if (!logbookCache) logbookCache = store.logbook.list();
+  return logbookCache;
+}
+const invalidateLogbook = () => {
+  logbookCache = null;
+};
 
 // ------------------------------------------------------------------ rendering
 
@@ -43,7 +52,7 @@ function sectionsFor(view) {
       return V.logbookView(ctx);
     case 'report':
     case 'entry': {
-      const entry = store.logbook.get(ctx.ui.entryId);
+      const entry = logbookList().find((e) => e.id === ctx.ui.entryId);
       return entry ? V.reportView(entry, { fresh: view === 'report' }) : V.logbookView(ctx);
     }
     default:
@@ -53,7 +62,7 @@ function sectionsFor(view) {
 
 function render() {
   ctx.now = Date.now();
-  if (ctx.view === 'logbook') ctx.logbook = store.logbook.list();
+  if (ctx.view === 'logbook') ctx.logbook = logbookList();
   const sections = sectionsFor(ctx.view);
   const signature = `${ctx.view}|${sections.map((s) => `${s.key}:${s.slot}`).join(',')}`;
   if ($app.dataset.signature !== signature) {
@@ -309,6 +318,7 @@ function finishAndReport() {
   const report = computeReport(f);
   const entry = logEntryFromFlight(f, report, now);
   const saved = store.logbook.add(entry);
+  invalidateLogbook();
   ctx.flight = null;
   undoSnapshot = null;
   save();
@@ -386,7 +396,10 @@ const actions = {
     if (ctx.settings.speak) speak(script);
   },
   speak: () => speak(lastAnnouncement),
-  nav: (el) => setView(el.dataset.view),
+  nav: (el) => {
+    if (el.dataset.view === 'logbook') invalidateLogbook();
+    setView(el.dataset.view);
+  },
   settings: () => openModal(V.settingsModal(ctx.settings)),
   'modal-close': () => {
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -409,10 +422,12 @@ const actions = {
   },
   'delete-entry': (el) => openModal(V.confirmModal('Delete this logbook entry?', 'This can\'t be undone.', 'Delete'), () => {
     store.logbook.remove(el.dataset.id);
+    invalidateLogbook();
     setView('logbook');
   }),
   'clear-logbook': () => openModal(V.confirmModal('Clear the whole logbook?', 'Every saved flight is deleted from this device. Export first if you want a copy.', 'Clear logbook'), () => {
     store.logbook.clear();
+    invalidateLogbook();
     render();
   }),
   'export-logbook': () => {
@@ -432,6 +447,7 @@ const changeActions = {
   'import-logbook': (el) => readFile(el, (text) => {
     try {
       const n = store.logbook.importJson(text);
+      invalidateLogbook();
       toast(`Imported ${n} flight${n === 1 ? '' : 's'}.`, { type: 'good' });
     } catch (err) {
       toast(err.message || 'Import failed.', { type: 'bad' });
@@ -510,15 +526,21 @@ window.addEventListener('pagehide', () => ctx.flight && save());
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  let reloading = false;
+  // Reload only when the user accepted an update — on first install clients.claim() also fires
+  // controllerchange, and reloading then would throw away whatever they were doing.
+  let updateAccepted = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading) return;
-    reloading = true;
+    if (!updateAccepted) return;
+    updateAccepted = false;
+    if (ctx.flight) save();
     location.reload();
   });
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     const offerUpdate = (worker) => {
-      actions['sw-update'] = () => worker.postMessage({ type: 'SKIP_WAITING' });
+      actions['sw-update'] = () => {
+        updateAccepted = true;
+        worker.postMessage({ type: 'SKIP_WAITING' });
+      };
       toast('A new version of Virtual Cabin is ready.', { type: 'info', ttl: 15_000, action: { id: 'sw-update', label: 'Reload' } });
     };
     if (reg.waiting && navigator.serviceWorker.controller) offerUpdate(reg.waiting);
