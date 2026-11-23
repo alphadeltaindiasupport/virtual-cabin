@@ -79,3 +79,9 @@ test('detectTurbulence adds a departure segment for gusty origin weather', () =>
   assert.equal(dep.startSec, 0);
   assert.equal(dep.endSec, 8 * 60);
 });
+
+test('parseMetar reads temperature including minus values', () => {
+  assert.equal(parseMetar('LFBO 222000Z 27016KT 9999 11/06 Q1024').tempC, 11);
+  assert.equal(parseMetar('CYYZ 231800Z 31010KT 15SM M05/M12 A3012').tempC, -5);
+  assert.equal(parseMetar('KXYZ 231800Z 31010KT 15SM A3012').tempC, null);
+});

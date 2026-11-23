@@ -43,6 +43,15 @@ export function parseMetar(text, config = CONFIG) {
     }
   }
 
+  let tempC = null;
+  for (const t of tokens) {
+    const m = /^(M?\d{2})\/(M?\d{2})?$/.exec(t);
+    if (m) {
+      tempC = Number(m[1].replace('M', '-'));
+      break;
+    }
+  }
+
   const convective = [];
   for (const rule of config.turbulence.metar.convective) {
     const re = new RegExp(rule.pattern);
@@ -51,7 +60,7 @@ export function parseMetar(text, config = CONFIG) {
       convective.push({ token: hit, intensity: rule.intensity, label: rule.label });
     }
   }
-  return { raw, station, wind, convective };
+  return { raw, station, wind, tempC, convective };
 }
 
 /**
