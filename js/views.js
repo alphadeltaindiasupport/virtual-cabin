@@ -6,6 +6,7 @@ import * as E from './engine.js';
 import { SERVICE_ITEMS, ROUND_LABELS } from './service.js';
 import { categoryScores, satisfactionByType, overallScore } from './scoring.js';
 import { esc, fmtZ, fmtAt, fmtDuration, fmtDelayMin, fmtFl, fmtDate, titleCase } from './format.js';
+import { TICKER_HTML } from './ticker.js';
 
 const sec = (key, html, slot = 'top', cls = '') => ({ key, html, slot, cls });
 const live = (kind, at, extra = '') => `<span data-live="${kind}"${at !== undefined ? ` data-at="${at}"` : ''}${extra}></span>`;
@@ -223,6 +224,9 @@ export function cabinView(ctx) {
     <ol class="stepper" aria-label="Flight phases">
       ${PHASES.slice(0, 6).map((p, i) => `<li class="${i < idx ? 'done' : i === idx ? 'current' : ''}" ${i === idx ? 'aria-current="step"' : ''}><i></i><span>${SHORT_PHASE[p]}</span></li>`).join('')}
     </ol>`));
+
+  // Passenger thoughts. Static shell: the ticker controller fills and scrolls it, so re-renders never restart it.
+  out.push(sec('ticker', TICKER_HTML));
 
   // Alerts: delay and active turbulence.
   const alerts = [];
@@ -495,11 +499,11 @@ export function landingModal() {
     <button class="btn ghost" type="button" data-action="land" data-rating="skip">Skip rating</button>`;
 }
 
-export function announcementModal(label, script) {
+export function announcementModal(label, script, { canSpeak = true } = {}) {
   return `
     <h2>📢 ${esc(label)}</h2>
     <p class="script">${esc(script)}</p>
-    <div class="btn-row"><button class="btn" type="button" data-action="speak">Read aloud</button><button class="btn primary" type="button" data-action="modal-close">Done</button></div>`;
+    <div class="btn-row">${canSpeak ? '<button class="btn" type="button" data-action="speak">🔊 Read aloud</button>' : ''}<button class="btn primary" type="button" data-action="modal-close">Done</button></div>`;
 }
 
 export function confirmModal(title, body, yesLabel, danger = true) {
@@ -509,7 +513,8 @@ export function confirmModal(title, body, yesLabel, danger = true) {
     <div class="btn-row"><button class="btn" type="button" data-action="modal-close">Cancel</button><button class="btn ${danger ? 'danger-solid' : 'primary'}" type="button" data-action="confirm-yes">${esc(yesLabel)}</button></div>`;
 }
 
-export function settingsModal(s) {
+/** @param {{ supported: boolean, voices: { uri: string, label: string }[] }} speech */
+export function settingsModal(s, speech = { supported: false, voices: [] }) {
   const radio = (v, label) => `<label class="seg-opt"><input type="radio" name="theme" value="${v}" data-setting="theme" ${s.theme === v ? 'checked' : ''}><span>${label}</span></label>`;
   const toggle = (key, label, hint) => `
     <label class="switch row">
@@ -521,7 +526,18 @@ export function settingsModal(s) {
     <h2>Settings</h2>
     <div class="label">Theme</div>
     <div class="seg" role="radiogroup" aria-label="Theme">${radio('system', 'System')}${radio('dark', 'Dark')}${radio('light', 'Light')}</div>
-    ${toggle('speak', 'Read announcements aloud', 'Uses your device\'s text-to-speech.')}
+    ${toggle('speak', 'Speak announcements aloud', speech.supported
+    ? 'Plays at full volume through your device\'s text-to-speech. Turn your media volume up.'
+    : 'Text-to-speech isn\'t available in this browser.')}
+    ${speech.supported ? `
+    <label class="label voice-label" for="voice">Announcement voice</label>
+    <div class="voice-row">
+      <select id="voice" class="input" data-setting="voice">
+        <option value="">Auto (best available)</option>
+        ${speech.voices.map((v) => `<option value="${esc(v.uri)}" ${v.uri === s.voice ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
+      </select>
+      <button class="btn" type="button" data-action="test-voice">Test</button>
+    </div>` : ''}
     ${toggle('vibrate', 'Vibrate on alerts', 'Turbulence, seatbelt changes and phase reminders.')}
     ${toggle('wakeLock', 'Keep screen awake', 'While the cabin view is open.')}
     <p class="hint">Scoring rules live in <code>js/config.js</code>. Data stays on this device.</p>

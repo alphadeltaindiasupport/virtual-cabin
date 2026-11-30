@@ -16,13 +16,17 @@ It's a static Progressive Web App: vanilla JS/HTML/CSS, no backend, no build ste
 | **Cabin service** | Hot drinks, cold drinks, snacks, meals and clear-up. The plan scales with flight length, from one drinks round on a short hop to two meals on ultra long-haul. Rounds take real time and **pause while the seatbelt sign is on**. Tables not cleared before descent cost points. |
 | **Turbulence** | Flags navlog legs with big wind-vector or ISA-deviation jumps at similar altitudes, high SimBrief shear values, and gusty/convective METARs (origin → after takeoff, destination → on approach). **Hot drinks served shortly before a bump spill.** |
 | **Seatbelt sign** | Manual toggle, or **Auto**: on for taxi, takeoff, climb, 5 min before forecast turbulence, descent and landing. Leaving it on in smooth air makes passengers restless. |
-| **Announcements** | One tap each: Welcome, Top of Descent, Prepare for Landing, Delay Apology. Each has a time window and a generated script (flight number, flight time, destination weather, local time). Can be read aloud. Skipped ones cost points. |
+| **Announcements** | One tap each: Welcome, Top of Descent, Prepare for Landing, Delay Apology. Each has a time window and a generated script (flight number, flight time, destination weather, local time). Skipped ones cost points. |
+| **Spoken PA** | Tapping an announcement **reads it aloud automatically** at full volume with the device's text-to-speech, one sentence at a time so long scripts aren't cut off. The best English voice is picked automatically; **Settings** has a voice picker with a Test button. Tapping **Done** leaves the PA playing, with a **Stop** button in a toast. |
+| **Passenger thoughts** | A strip at the top of the cabin scrolls what passengers are thinking, in every phase. You get everyday chatter (bin space, ears popping, "are we there yet?") plus live reactions to turbulence, the seatbelt sign, service, delays, announcements, the landing and the mood score. New reactions follow straight behind what's on screen. Tap the strip to pause. With *reduce motion* on, thoughts rotate in place instead of scrolling. |
 | **Passengers** | A random mix of business travellers (care about punctuality), nervous flyers (turbulence and landing), families (service) and everyone else. Each type weights the scores differently. |
 | **Delays** | Your taps are compared with the SimBrief schedule. A long delay with no apology costs points. |
 | **Landing** | On *Landed*, rate the touchdown: Smooth < 150 fpm · Normal 150–300 · Firm 300–600 · Hard > 600 (frightened passengers and a maintenance write-up) · or Skip. |
 | **Report** | Satisfaction score and grade, a breakdown (service, comfort, punctuality, landing) with every penalty and bonus itemised, satisfaction per passenger type, short passenger comments, write-ups, and planned vs actual times. |
 | **Logbook** | Every finished flight is saved in `localStorage`: route, times, score, breakdown, write-ups and comments. Export/import as JSON. |
 | **PWA** | Installable, works offline once loaded (except the SimBrief fetch), keeps the screen awake in the cabin, vibrates on alerts, dark and light themes. |
+
+**Announcement audio**: speech plays at the maximum volume the browser allows, so your device's media volume sets the rest. On iPhone, the ring/silent switch can mute it. Speech is on by default and can be turned off in Settings.
 
 The phone sleeping mid-flight is fine. The cabin is simulated in fixed steps between taps, so when you wake the app, seatbelt changes, service progress and turbulence are replayed for the time you were away.
 
@@ -143,6 +147,9 @@ js/engine.js            Flight state machine: phases, seatbelt, service, PA, del
 js/scoring.js           Report: categories, per-type satisfaction, grade
 js/comments.js          Passenger comments
 js/announcements.js     PA scripts
+js/speech.js            Text-to-speech: voice choice, sentence chunking, full volume
+js/thoughts.js          Passenger thoughts for the ticker (phase chatter + live reactions)
+js/ticker.js            Scrolling passenger-thoughts strip
 js/storage.js           localStorage: active flight, settings, logbook
 js/views.js, js/app.js  UI rendering and controller
 samples/                Sample SimBrief OFP (demo flight + test fixture)

@@ -10,7 +10,9 @@ export const KEYS = {
   lastUser: 'virtualCabin.simbriefUser.v1',
 };
 
-export const DEFAULT_SETTINGS = { theme: 'system', speak: false, vibrate: true, wakeLock: true };
+// v2: announcements are spoken aloud by default (v1 shipped with speech off).
+export const SETTINGS_VERSION = 2;
+export const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, theme: 'system', speak: true, voice: '', vibrate: true, wakeLock: true };
 
 function memoryStorage() {
   const m = new Map();
@@ -105,7 +107,12 @@ export function createStore(storage = defaultStorage()) {
     loadActive: () => read(KEYS.active, null),
     saveActive: (state) => write(KEYS.active, state),
     clearActive: () => remove(KEYS.active),
-    loadSettings: () => ({ ...DEFAULT_SETTINGS, ...read(KEYS.settings, {}) }),
+    loadSettings: () => {
+      const saved = read(KEYS.settings, {});
+      const s = saved && typeof saved === 'object' ? { ...saved } : {};
+      if ((Number(s.v) || 1) < 2) delete s.speak; // turn speech on once for installs from before v2
+      return { ...DEFAULT_SETTINGS, ...s, v: SETTINGS_VERSION };
+    },
     saveSettings: (s) => write(KEYS.settings, s),
     getLastUser: () => read(KEYS.lastUser, ''),
     setLastUser: (u) => write(KEYS.lastUser, u),

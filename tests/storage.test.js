@@ -93,3 +93,21 @@ test('storage failures never throw: corrupt JSON, quota, missing storage', () =>
   assert.doesNotThrow(() => broken.clearActive());
   assert.equal(broken.logbook.add({ id: 'x', score: 1 }), false);
 });
+
+test('settings: speech is on by default and switched on once for installs from before v2', () => {
+  const fresh = createStore(fakeStorage());
+  assert.equal(fresh.loadSettings().speak, true);
+  assert.equal(fresh.loadSettings().voice, '');
+
+  const fs = fakeStorage();
+  fs.map.set(KEYS.settings, JSON.stringify({ theme: 'dark', speak: false, vibrate: false }));
+  const old = createStore(fs);
+  const migrated = old.loadSettings();
+  assert.equal(migrated.speak, true, 'v1 default (off) is overridden once');
+  assert.equal(migrated.theme, 'dark', 'other choices kept');
+  assert.equal(migrated.vibrate, false);
+  assert.equal(migrated.v, 2);
+
+  old.saveSettings({ ...migrated, speak: false });
+  assert.equal(old.loadSettings().speak, false, 'turning it off after the upgrade sticks');
+});
