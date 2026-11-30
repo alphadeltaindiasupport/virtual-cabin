@@ -6,6 +6,9 @@ import { computeReport } from './scoring.js';
 import { createStore, logEntryFromFlight } from './storage.js';
 import { announcementScript } from './announcements.js';
 import { fmtZ, fmtLocal, fmtRel } from './format.js';
+import { createSpeaker } from './speech.js';
+import { cabinThoughts, thoughtsKey } from './thoughts.js';
+import { createTicker } from './ticker.js';
 import * as V from './views.js';
 
 const store = createStore();
@@ -29,6 +32,12 @@ let lastSave = 0;
 let dueNotified = '';
 let wakeLock = null;
 let logbookCache = null; // parsed logbook; reset whenever it changes
+
+const speaker = createSpeaker();
+const ticker = createTicker({
+  getItems: (salt) => (ctx.flight?.started ? cabinThoughts(ctx.flight, Date.now(), { salt }) : []),
+  getKey: () => thoughtsKey(ctx.flight),
+});
 
 function logbookList() {
   if (!logbookCache) logbookCache = store.logbook.list();
@@ -104,6 +113,7 @@ function updateLive() {
     }
     if (text !== null && el.textContent !== text) el.textContent = text;
   }
+  ticker.sync();
 }
 
 // ------------------------------------------------------------------ persistence & feedback
@@ -190,16 +200,28 @@ $modal.addEventListener('click', (e) => {
 // ------------------------------------------------------------------ speech, wake lock, theme
 
 function speak(text) {
-  if (!('speechSynthesis' in window) || !text) return;
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 0.95;
-    window.speechSynthesis.speak(u);
-  } catch {
-    /* ignore */
-  }
+  speaker.speak(text, { voiceURI: ctx.settings.voice });
 }
+
+speaker.onSpeakingChange((on) => {
+  const btn = $modal.querySelector('[data-action="speak"]');
+  if (btn) btn.textContent = on ? '■ Stop' : '🔊 Replay';
+  $modal.querySelector('.script')?.classList.toggle('speaking', on);
+});
+
+function speechInfo() {
+  return {
+    supported: speaker.supported,
+    voices: speaker.voices().map((v) => ({ uri: v.voiceURI, label: `${v.name} (${v.lang})` })),
+  };
+}
+
+const openSettings = () => openModal(V.settingsModal(ctx.settings, speechInfo()));
+
+// Chrome loads its voice list after startup: refresh the picker if Settings is open.
+speaker.onVoicesChanged(() => {
+  if ($modal.open && $modal.querySelector('[data-setting="voice"]')) openSettings();
+});
 
 async function updateWakeLock() {
   const want = ctx.settings.wakeLock && ctx.view === 'cabin' && document.visibilityState === 'visible' && ctx.flight?.started;
@@ -392,18 +414,22 @@ const actions = {
       return;
     }
     lastAnnouncement = script;
-    openModal(V.announcementModal(CONFIG.announcements[key].label, script));
+    openModal(V.announcementModal(CONFIG.announcements[key].label, script, { canSpeak: speaker.supported }));
     if (ctx.settings.speak) speak(script);
   },
-  speak: () => speak(lastAnnouncement),
+  speak: () => (speaker.speaking ? speaker.stop() : speak(lastAnnouncement)),
+  'speech-stop': () => speaker.stop(),
+  'test-voice': () => speak('Ladies and gentlemen, this is a test of the cabin announcement system. Thank you.'),
   nav: (el) => {
     if (el.dataset.view === 'logbook') invalidateLogbook();
     setView(el.dataset.view);
   },
-  settings: () => openModal(V.settingsModal(ctx.settings)),
+  settings: () => openSettings(),
   'modal-close': () => {
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    // Closing the PA script leaves the announcement playing, like a real PA; offer a Stop instead.
+    const wasPa = !!$modal.querySelector('.script');
     closeModal();
+    if (wasPa && speaker.speaking) toast('📢 Announcement playing', { type: 'announce', ttl: 8000, action: { id: 'speech-stop', label: 'Stop' } });
   },
   'confirm-yes': () => {
     const fn = pendingConfirm;
@@ -411,6 +437,7 @@ const actions = {
     fn?.();
   },
   abandon: () => openModal(V.confirmModal('Abandon this flight?', 'The flight is discarded and nothing is saved to the logbook.', 'Abandon flight'), () => {
+    speaker.stop();
     ctx.flight = null;
     undoSnapshot = null;
     save();
@@ -512,6 +539,7 @@ function tick() {
     checkDue(now);
     if (events.length || now - lastSave > 10_000) save();
   }
+  speaker.sync();
   render();
 }
 

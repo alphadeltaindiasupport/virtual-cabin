@@ -39,7 +39,7 @@ const TEMPLATES = [
   { type: 'standard', w: 1, mood: 'pos', when: (c) => c.overall >= 60 && c.overall < 85, text: 'Decent enough flight. No complaints.' },
 ];
 
-const SEAT_ROWS = { business: [1, 8], family: [18, 34], nervous: [9, 30], standard: [6, 34] };
+export const SEAT_ROWS = { business: [1, 8], family: [18, 34], nervous: [9, 30], standard: [6, 34] };
 
 function context(state, cats, overall) {
   const keys = new Set(state.incidents.map((i) => i.key));

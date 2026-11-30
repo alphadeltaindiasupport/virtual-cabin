@@ -31,6 +31,30 @@ let step = 0;
 
 async function newPage({ colorScheme = 'dark', serviceWorkers = 'block' } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme, serviceWorkers });
+  // Fake speech engine: records what the app speaks (and how loud) instead of playing audio.
+  await context.addInitScript(() => {
+    const log = { spoken: [], cancelled: 0, active: [] };
+    const synth = {
+      get speaking() { return log.active.length > 0; },
+      pending: false,
+      paused: false,
+      getVoices: () => [],
+      speak(u) {
+        log.spoken.push({ text: u.text, volume: u.volume });
+        log.active.push(u);
+      },
+      cancel() {
+        log.cancelled++;
+        const a = log.active;
+        log.active = [];
+        a.forEach((u) => u.onerror?.({ error: 'interrupted' }));
+      },
+      resume() {},
+      addEventListener() {},
+    };
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => synth });
+    window.__tts = log;
+  });
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   // Resource errors from the deliberately failing SimBrief mocks are expected; real 4xx/5xx are caught below.
@@ -51,6 +75,11 @@ async function newPage({ colorScheme = 'dark', serviceWorkers = 'block' } = {}) 
 const shot = (page, name) => page.screenshot({ path: new URL(`${String(++step).padStart(2, '0')}-${name}.png`, SHOTS).pathname, fullPage: true });
 const act = (page, action, extra = '') => page.locator(`[data-action="${action}"]${extra}`).first().click();
 const phase = (page) => page.locator('.phase-name').innerText();
+const tickerText = (page) => page.locator('.ticker-track').innerText();
+async function expectTicker(page, re) {
+  await page.waitForFunction(() => document.querySelectorAll('.ticker-track .tk-item').length >= 3);
+  if (re) assert.match(await tickerText(page), re);
+}
 
 try {
   const page = await newPage();
@@ -87,10 +116,26 @@ try {
   await page.waitForSelector('.belt-sign');
   assert.equal(await phase(page), 'Boarding');
   assert.equal(await page.locator('.belt-sign').getAttribute('aria-pressed'), 'false');
+  await expectTicker(page);
+  const x0 = await page.locator('.ticker-track').evaluate((el) => el.style.transform);
+  await page.clock.runFor(2000);
+  assert.notEqual(await page.locator('.ticker-track').evaluate((el) => el.style.transform), x0, 'ticker scrolls');
   await act(page, 'announce', '[data-key="welcome"]');
   await page.waitForSelector('dialog[open] .script');
   assert.match(await page.locator('dialog .script').innerText(), /welcome aboard flight 878/);
+  // Spoken automatically, sentence by sentence, at full volume.
+  const tts = await page.evaluate(() => window.__tts);
+  assert.match(tts.spoken.map((u) => u.text).join(' '), /welcome aboard flight 878 to Blagnac/);
+  assert.ok(tts.spoken.length >= 3, `spoken in sentences (${tts.spoken.length})`);
+  assert.ok(tts.spoken.every((u) => u.volume === 1), 'full volume');
+  assert.equal(await page.locator('dialog [data-action="speak"]').innerText(), '■ Stop');
+  await shot(page, 'announcement');
+  // Done leaves the PA playing and offers a Stop.
   await act(page, 'modal-close');
+  await page.waitForSelector('.toast [data-action="speech-stop"]');
+  await act(page, 'speech-stop');
+  assert.ok((await page.evaluate(() => window.__tts.cancelled)) > 0, 'Stop cancels speech');
+  await expectTicker(page, /welcome|calm/i);
   await shot(page, 'boarding');
 
   // --- Pushback, with an undo round-trip
@@ -102,6 +147,7 @@ try {
   await act(page, 'advance');
   await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Taxi & Takeoff');
   assert.equal(await page.locator('.belt-sign').getAttribute('aria-pressed'), 'true', 'Auto sign on for taxi');
+  await expectTicker(page);
 
   // --- Takeoff, climb
   await ff(20);
@@ -141,6 +187,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.sec-service .chip.ok').length === 3);
   await ffTo(240); // inside the moderate segment
   await page.waitForSelector('.turb-alert');
+  await expectTicker(page, /knuckles|Hold on tight|type a single word/);
   await shot(page, 'cruise-turbulence');
   await ffTo(292);
   await serve('snack', 303);
@@ -168,6 +215,8 @@ try {
   await page.waitForSelector('dialog[open] .land-grid');
   await shot(page, 'landing-dialog');
   await act(page, 'land', '[data-rating="smooth"]');
+  await expectTicker(page, /Butter/);
+  await shot(page, 'landed');
   await ff(8);
   await act(page, 'advance');
   await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Deboarding');
