@@ -88,7 +88,7 @@ test('turbulence with the seatbelt sign off: passengers complain; with it on, th
   const before = T2 + (bump.startSec - 4 * 60) * S; // Auto has the sign on 5 min ahead
   catchUp(b.st, before);
   assert.equal(b.st.belt.on, true);
-  assert.ok(has(cabinThoughts(b.st, before), /Belts on before the bumps/), texts(cabinThoughts(b.st, before)).join(' | '));
+  assert.ok(has(cabinThoughts(b.st, before), /Belts on before the bumps|Sign's on ahead of the bumps/), texts(cabinThoughts(b.st, before)).join(' | '));
 });
 
 test('service, a long-lit seatbelt sign, delays and hungry passengers all get reactions', () => {
@@ -96,7 +96,7 @@ test('service, a long-lit seatbelt sign, delays and hungry passengers all get re
   const T = toCruise(st, tl);
   catchUp(st, T + 2000 * S);
   startService(st, 'meal', T + 2000 * S);
-  assert.ok(has(cabinThoughts(st, T + 2010 * S), /Chicken or pasta/));
+  assert.ok(has(cabinThoughts(st, T + 2010 * S), /Chicken or pasta|trolley is at row \d+/), texts(cabinThoughts(st, T + 2010 * S)).join(' | '));
 
   const b = boarded();
   const T2 = toCruise(b.st, b.tl);
@@ -110,7 +110,7 @@ test('service, a long-lit seatbelt sign, delays and hungry passengers all get re
   const T3 = toCruise(h.st, h.tl);
   catchUp(h.st, T3 + 70 * MIN);
   const hungry = cabinThoughts(h.st, T3 + 70 * MIN);
-  assert.ok(has(hungry, /starving|glass of water/), texts(hungry).join(' | '));
+  assert.ok(has(hungry, /starving|glass of water|emergency snacks/), texts(hungry).join(' | '));
 
   const d = boarded();
   advancePhase(d.st, d.tl.out + 25 * MIN); // pushback 25 min late, no apology

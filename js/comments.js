@@ -1,7 +1,11 @@
-// Short passenger comments for the flight report, chosen from what actually happened.
+// Short passenger comments for the flight report, chosen from what actually happened. Members of
+// the flight's cast also give their own verdict on the trip they were making.
 import { CONFIG } from './config.js';
 import { makeRng } from './rng.js';
 import { ROUND_LABELS } from './service.js';
+import { seatingPlan, seatFor } from './seating.js';
+import { flightCast, purposeById } from './cast.js';
+import { flightFacts } from './facts.js';
 
 const TEMPLATES = [
   // ---- nervous flyers: turbulence & landing
@@ -39,8 +43,6 @@ const TEMPLATES = [
   { type: 'standard', w: 1, mood: 'pos', when: (c) => c.overall >= 60 && c.overall < 85, text: 'Decent enough flight. No complaints.' },
 ];
 
-export const SEAT_ROWS = { business: [1, 8], family: [18, 34], nervous: [9, 30], standard: [6, 34] };
-
 function context(state, cats, overall) {
   const keys = new Set(state.incidents.map((i) => i.key));
   const doneRounds = state.service.done.map((d) => d.round);
@@ -61,8 +63,8 @@ function context(state, cats, overall) {
     meal: doneRounds.includes('meal'),
     missing: missing.length ? missing : [],
     securedSegments: state.turbulence.filter((s) => s.status === 'done' && s.beltOffSec < CONFIG.turbulence.beltOffToleranceSec).length,
-    dest: state.ofp.destination.name.replace(/\b(INTL|INTERNATIONAL|AIRPORT|ARPT)\b/gi, '').trim() || state.ofp.destination.icao,
-    phase: keys.has('beltOffTakeoff') ? 'takeoff' : 'landing',
+    dest: flightFacts(state).dest,
+    phase: keys.has('beltOffTakeoff') ? 'take-off' : 'landing',
     overall,
   };
 }
@@ -73,23 +75,38 @@ function arrivalDelay(state) {
   return (state.actual.in - sched) / 60000;
 }
 
-const titleCase = (s) => s.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
-
 function fill(text, c) {
   return text
     .replace('{arr}', String(c.arr))
     .replace('{early}', String(c.early))
     .replace('{missing}', c.missing[0] || ROUND_LABELS.meal.toLowerCase())
-    .replace('{dest}', titleCase(c.dest))
+    .replace('{dest}', c.dest)
     .replace('{phase}', c.phase);
+}
+
+/** Cast members' verdicts on their trip: good on a good flight, bad on a poor one, nothing in between. */
+function castVerdicts(state, overall) {
+  if (overall < 60 || overall >= 72) {
+    const facts = flightFacts(state);
+    const good = overall >= 72;
+    return flightCast(state).map((m) => {
+      const p = purposeById(m.purpose);
+      const raw = good ? p?.good : p?.bad;
+      if (!raw) return null;
+      const text = raw.replace(/\{(\w+)\}/g, (_, k) => (facts[k] ?? m[k] ?? ''));
+      return { type: m.type, w: 6.5, mood: good ? 'pos' : 'neg', text, member: m };
+    }).filter(Boolean);
+  }
+  return [];
 }
 
 export function buildComments(state, cats, overall) {
   const rng = makeRng((state.seed ^ 0x9e3779b9) >>> 0);
   const c = context(state, cats, overall);
   const max = CONFIG.report.maxComments;
-  const candidates = TEMPLATES.filter((t) => (state.pax.mix[t.type] || 0) > 0 && t.when(c))
-    .map((t) => ({ ...t, score: t.w + rng() * 0.9 }))
+  const verdicts = castVerdicts(state, overall).map((t) => ({ ...t, score: t.w + rng() * 2 })).sort((a, b) => b.score - a.score).slice(0, 2);
+  const candidates = [...TEMPLATES.filter((t) => (state.pax.mix[t.type] || 0) > 0 && t.when(c)), ...verdicts]
+    .map((t) => ({ ...t, score: t.score ?? t.w + rng() * 0.9 }))
     .sort((a, b) => b.score - a.score);
 
   const picked = [];
@@ -108,9 +125,16 @@ export function buildComments(state, cats, overall) {
     if (picked.length < max) picked.push(best);
     else picked[picked.length - 1] = best; // lowest-ranked pick is all the other mood here
   }
+  // Real seats on this aircraft; cast members speak under their own names.
+  const plan = seatingPlan(state);
+  const unused = flightCast(state).filter((m) => !picked.some((p) => p.member === m));
   return picked.map((t) => {
-    const [lo, hi] = SEAT_ROWS[t.type] || [1, 30];
-    const seat = `${rng.int(lo, hi)}${rng.pick(['A', 'B', 'C', 'D', 'E', 'F'])}`;
-    return { type: t.type, label: CONFIG.passengers.types[t.type].label, seat, mood: t.mood, text: fill(t.text, c) };
+    let who = t.member;
+    if (!who) {
+      const i = unused.findIndex((m) => m.type === t.type);
+      if (i >= 0) [who] = unused.splice(i, 1);
+    }
+    const seat = who?.seat ?? seatFor(plan, t.type, rng);
+    return { type: t.type, label: CONFIG.passengers.types[t.type].label, seat, name: who?.name ?? null, mood: t.mood, text: t.member ? t.text : fill(t.text, c) };
   });
 }

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 
 const pick = (obj = {}, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]));
-const AIRPORT = ['icao_code', 'iata_code', 'name', 'elevation', 'timezone', 'plan_rwy', 'metar', 'metar_category'];
+const AIRPORT = ['icao_code', 'iata_code', 'name', 'elevation', 'pos_lat', 'pos_long', 'timezone', 'plan_rwy', 'metar', 'metar_category'];
 const FIX = ['ident', 'name', 'type', 'stage', 'via_airway', 'pos_lat', 'pos_long', 'distance', 'altitude_feet',
   'wind_dir', 'wind_spd', 'oat', 'oat_isa_dev', 'shear', 'time_leg', 'time_total', 'groundspeed', 'is_sid_star'];
 

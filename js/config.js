@@ -45,9 +45,15 @@ export const CONFIG = {
 
   // ---------------------------------------------------------------- seatbelt sign
   seatbelt: {
+    // Auto keeps the sign on below this height above the airport and switches it off above it,
+    // unless turbulence is near. The crossing times are estimated from the navlog's altitudes.
+    altitudeFtAgl: 10000,
+    lineUpSec: 60, // Take-off is tapped on entering the runway; the wheels leave the ground about this much later
+    fallbackClimbMin: 8, // no navlog: wheels up → passing 10,000 ft AGL
+    fallbackDescentMin: 12, // no navlog: passing 10,000 ft AGL on the way down → touchdown
     autoLeadMin: 5, // Auto switches the sign on this long before a flagged turbulence segment
     autoTrailMin: 2, // ...and keeps it on this long after it
-    calmCruiseGraceMin: 10, // sign on in smooth cruise air is tolerated this long before passengers get restless
+    calmCruiseGraceMin: 10, // sign on in smooth air above 10,000 ft is tolerated this long before passengers get restless
     calmCruiseBlockMin: 15, // after the grace period, one penalty per block of this many minutes
   },
 
@@ -152,7 +158,7 @@ export const CONFIG = {
     hotDrinkSpill: { category: 'service', points: 6, label: 'Hot drinks spilled in turbulence' },
     turbulenceBeltOff: { category: 'comfort', points: 8, label: 'Turbulence with seatbelt sign off' },
     turbulenceInjury: { category: 'comfort', points: 25, label: 'Passenger injured — severe turbulence, sign off' },
-    beltOffTakeoff: { category: 'comfort', points: 15, label: 'Seatbelt sign off for takeoff' },
+    beltOffTakeoff: { category: 'comfort', points: 15, label: 'Seatbelt sign off for take-off' },
     beltOffLanding: { category: 'comfort', points: 15, label: 'Seatbelt sign off for landing' },
     beltOnCalmCruise: { category: 'comfort', points: 2, label: 'Seatbelt sign left on in smooth air' },
     hardLandingScare: { category: 'comfort', points: 10, label: 'Passengers frightened by hard landing' },
@@ -187,7 +193,7 @@ export const PHASES = ['BOARDING', 'TAXI_TAKEOFF', 'CLIMB_CRUISE', 'DESCENT', 'L
 
 export const PHASE_LABELS = {
   BOARDING: 'Boarding',
-  TAXI_TAKEOFF: 'Taxi & Takeoff',
+  TAXI_TAKEOFF: 'Taxi & Take-off',
   CLIMB_CRUISE: 'Climb & Cruise',
   DESCENT: 'Descent',
   LANDING: 'Approach & Landing',

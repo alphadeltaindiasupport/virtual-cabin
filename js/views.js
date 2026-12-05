@@ -6,7 +6,10 @@ import * as E from './engine.js';
 import { SERVICE_ITEMS, ROUND_LABELS } from './service.js';
 import { categoryScores, satisfactionByType, overallScore } from './scoring.js';
 import { esc, fmtZ, fmtAt, fmtDuration, fmtDelayMin, fmtFl, fmtDate, titleCase } from './format.js';
-import { TICKER_HTML } from './ticker.js';
+import { TICKER_HTML, TICKER_SPEEDS } from './ticker.js';
+import { altitudeCrossings } from './profile.js';
+import { seatingPlan } from './seating.js';
+import { cabinMapHtml } from './cabinmap.js';
 
 const sec = (key, html, slot = 'top', cls = '') => ({ key, html, slot, cls });
 const live = (kind, at, extra = '') => `<span data-live="${kind}"${at !== undefined ? ` data-at="${at}"` : ''}${extra}></span>`;
@@ -19,7 +22,7 @@ export const ICONS = {
 };
 
 const INTENSITY = { light: 'Light', moderate: 'Moderate', severe: 'Severe' };
-const SHORT_PHASE = { BOARDING: 'Board', TAXI_TAKEOFF: 'Takeoff', CLIMB_CRUISE: 'Cruise', DESCENT: 'Descent', LANDING: 'Landing', DEBOARDING: 'Deboard' };
+const SHORT_PHASE = { BOARDING: 'Board', TAXI_TAKEOFF: 'Take-off', CLIMB_CRUISE: 'Cruise', DESCENT: 'Descent', LANDING: 'Landing', DEBOARDING: 'Deboard' };
 const scoreClass = (s) => (s === null || s === undefined ? '' : s >= 80 ? 'good' : s >= 55 ? 'mid' : 'bad');
 const placeName = (n) => esc(titleCase(String(n || '').replace(/\b(INTL|INTERNATIONAL|AIRPORT|ARPT)\b/gi, '').replace(/\s+/g, ' ').trim()));
 
@@ -125,7 +128,7 @@ export function briefingView(ctx) {
       <table class="times">
         <thead><tr><th></th><th>UTC</th><th>Local</th></tr></thead>
         <tbody>
-          ${[['Off-block', tl.out, o.times.origTzHours], ['Takeoff', tl.off, o.times.origTzHours], ['Landing', tl.on, o.times.destTzHours], ['On-block', tl.in, o.times.destTzHours]]
+          ${[['Off-block', tl.out, o.times.origTzHours], ['Take-off', tl.off, o.times.origTzHours], ['Landing', tl.on, o.times.destTzHours], ['On-block', tl.in, o.times.destTzHours]]
     .map(([label, t, tz]) => `<tr><th>${label}</th><td>${fmtZ(t)}</td><td>${fmtAt(t, tz)}</td></tr>`).join('')}
         </tbody>
       </table>
@@ -145,7 +148,7 @@ export function briefingView(ctx) {
     <div class="card">
       <h2>Turbulence forecast</h2>
       ${f.turbulence.length ? `<ul class="turb-list">${f.turbulence.map((s) => turbItem(s, null)).join('')}</ul>` : '<p class="muted">Smooth air expected all the way. 🎉</p>'}
-      <p class="hint">From wind and temperature jumps between navlog fixes, SimBrief's shear values, and gusty or convective METARs. Times are after takeoff.</p>
+      <p class="hint">From wind and temperature jumps between navlog fixes, SimBrief's shear values, and gusty or convective METARs. Times are after take-off.</p>
     </div>`));
 
   out.push(sec('brief-wx', `
@@ -176,7 +179,7 @@ function paxMix(pax) {
 function turbItem(s, now) {
   let when;
   if (s.kind === 'arrival') when = 'on approach';
-  else if (s.kind === 'departure') when = 'after takeoff';
+  else if (s.kind === 'departure') when = 'after take-off';
   else when = `T+${fmtDuration(s.startSec * 1000)}`;
   let status = '';
   if (now !== null && s.status === 'active') status = '<span class="badge live">now</span>';
@@ -192,7 +195,7 @@ function turbItem(s, now) {
 
 const PHASE_HELP = {
   BOARDING: 'Passengers are boarding. Make the welcome announcement before pushback.',
-  TAXI_TAKEOFF: 'Cabin secured for departure. Tap when the wheels leave the runway.',
+  TAXI_TAKEOFF: 'Cabin secured for departure. Tap Take-off as you line up on the runway.',
   CLIMB_CRUISE: 'Run the service while the seatbelt sign is off. Watch the turbulence ahead.',
   DESCENT: 'Cabin secured for arrival. Announce the descent and prepare for landing.',
   LANDING: 'Final approach. Tap Landed at touchdown.',
@@ -227,6 +230,10 @@ export function cabinView(ctx) {
 
   // Passenger thoughts. Static shell: the ticker controller fills and scrolls it, so re-renders never restart it.
   out.push(sec('ticker', TICKER_HTML));
+
+  // Top-down cabin. Static shell per aircraft: the cabin map controller draws into its canvas.
+  const L = seatingPlan(f).layout;
+  out.push(sec('cabinmap', cabinMapHtml(`${L.name} · ${L.seatCount} seats`)));
 
   // Alerts: delay and active turbulence.
   const alerts = [];
@@ -268,7 +275,8 @@ export function cabinView(ctx) {
         <span class="switch-track"><i></i></span>
         <span class="switch-label">Auto</span>
       </label>
-      <p class="hint">${f.belt.auto ? 'Auto: on for taxi, takeoff, climb, forecast turbulence, descent and landing. Tap the sign to take manual control.' : 'Manual. Remember the sign for turbulence, takeoff and landing — and switch it off in smooth air.'}</p>
+      <p class="hint">${f.belt.auto ? 'Auto: on below 10,000 ft AGL and for turbulence, off above 10,000 ft in smooth air. Tap the sign to take manual control.' : 'Manual. The sign belongs on below 10,000 ft AGL and for turbulence — and off above 10,000 ft in smooth air.'}</p>
+      ${beltAltitudeHint(f, now)}
     </div>`, 'a'));
 
   // Announcements.
@@ -305,6 +313,21 @@ export function cabinView(ctx) {
   return out;
 }
 
+/** When the flight passes 10,000 ft AGL (estimated from the SimBrief profile). */
+function beltAltitudeHint(f, now) {
+  const alt = CONFIG.seatbelt.altitudeFtAgl.toLocaleString('en-US');
+  const t = E.beltAltitudeTimes(f);
+  let text = '';
+  if (t.neverAbove) text = `This flight stays below ${alt} ft — the sign stays on.`;
+  else if (f.phase === 'BOARDING' || f.phase === 'TAXI_TAKEOFF') {
+    const c = altitudeCrossings(f.ofp);
+    const min = Math.round((CONFIG.seatbelt.lineUpSec + c.climbSec) / 60);
+    text = `Passing ${alt} ft about ${min} min after take-off${c.fromNavlog ? '' : ' (estimate)'}.`;
+  } else if (f.phase === 'CLIMB_CRUISE' && t.climbAt > now) text = `Passing ${alt} ft ≈ ${fmtZ(t.climbAt)} · ${live('rel', t.climbAt)}`;
+  else if (f.phase === 'DESCENT' && t.descentAt > now) text = `Back below ${alt} ft ≈ ${fmtZ(t.descentAt)} · ${live('rel', t.descentAt)}`;
+  return text ? `<p class="hint alt-hint">${text}</p>` : '';
+}
+
 function serviceCard(f) {
   const sum = E.serviceSummary(f);
   const seen = {};
@@ -328,7 +351,7 @@ function serviceCard(f) {
   const blocker = !a && inService ? checks.find(([k, c]) => !c.ok && k !== 'clear')?.[1].reason : '';
   let note = '';
   if (!inService) {
-    note = PHASES.indexOf(f.phase) < PHASES.indexOf('CLIMB_CRUISE') ? 'Service starts after takeoff, once the seatbelt sign is off.' : 'Service is over for this flight.';
+    note = PHASES.indexOf(f.phase) < PHASES.indexOf('CLIMB_CRUISE') ? 'Service starts after take-off, once the seatbelt sign is off.' : 'Service is over for this flight.';
   } else if (blocker) note = blocker;
   return `
     <div class="card">
@@ -362,7 +385,7 @@ function routeCard(f, now) {
       <p class="pos">${where}</p>
       ${upcoming.length ? `<ul class="turb-list">${stable.map((s) => turbItem(s, now)).join('')}</ul>` : '<p class="muted">No more turbulence forecast.</p>'}
       ${passed ? `<p class="hint">${passed} segment${passed > 1 ? 's' : ''} behind you.</p>` : ''}
-      <p class="hint">Position is estimated from time since takeoff.</p>
+      <p class="hint">Position is estimated from time since take-off.</p>
     </div>`;
 }
 
@@ -424,7 +447,7 @@ export function reportView(entry, { fresh = false } = {}) {
       ${entry.comments.length ? entry.comments.map((c) => `
         <blockquote class="comment ${c.mood}">
           <p>“${esc(c.text)}”</p>
-          <footer>Seat ${esc(c.seat)} · ${esc(c.label)}</footer>
+          <footer>Seat ${esc(c.seat)}${c.name ? ` · ${esc(c.name)}` : ''} · ${esc(c.label)}</footer>
         </blockquote>`).join('') : '<p class="muted">No comments.</p>'}
     </div>`));
 
@@ -434,7 +457,7 @@ export function reportView(entry, { fresh = false } = {}) {
       ${entry.writeUps.length ? `<ul class="writeups">${entry.writeUps.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p class="muted">None — clean tech log. ✓</p>'}
     </div>`));
 
-  const rows = [['Off-block', 'out', 'departureMin'], ['Takeoff', 'off'], ['Landing', 'on'], ['On-block', 'in', 'arrivalMin']];
+  const rows = [['Off-block', 'out', 'departureMin'], ['Take-off', 'off'], ['Landing', 'on'], ['On-block', 'in', 'arrivalMin']];
   out.push(sec('report-times', `
     <div class="card">
       <h2>Times</h2>
@@ -538,6 +561,8 @@ export function settingsModal(s, speech = { supported: false, voices: [] }) {
       </select>
       <button class="btn" type="button" data-action="test-voice">Test</button>
     </div>` : ''}
+    <div class="label">Passenger thoughts scroll speed</div>
+    <div class="seg" role="radiogroup" aria-label="Passenger thoughts scroll speed">${Object.entries(TICKER_SPEEDS).map(([v, o]) => `<label class="seg-opt"><input type="radio" name="tickerSpeed" value="${v}" data-setting="tickerSpeed" ${(s.tickerSpeed || 'slow') === v ? 'checked' : ''}><span>${o.label}</span></label>`).join('')}</div>
     ${toggle('vibrate', 'Vibrate on alerts', 'Turbulence, seatbelt changes and phase reminders.')}
     ${toggle('wakeLock', 'Keep screen awake', 'While the cabin view is open.')}
     <p class="hint">Scoring rules live in <code>js/config.js</code>. Data stays on this device.</p>

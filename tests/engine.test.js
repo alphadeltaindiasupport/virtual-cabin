@@ -4,7 +4,7 @@ import { parseOfp } from '../js/simbrief.js';
 import {
   createFlight, startBoarding, advancePhase, land, setBelt, setBeltAuto, startService, announce,
   catchUp, timeline, nextStep, delayInfo, announcementStatus, autoBeltWanted, canStartService,
-  setAnchor, estimatedPosition, turbulenceOutlook,
+  setAnchor, estimatedPosition, turbulenceOutlook, beltAltitudeTimes,
 } from '../js/engine.js';
 import { computeReport } from '../js/scoring.js';
 import { SAMPLE, MIN } from './helpers.js';
@@ -36,10 +36,10 @@ test('a perfect long-haul flight scores Outstanding with no write-ups', () => {
   assert.equal(st.phase, 'CLIMB_CRUISE');
   const at = (sec) => T + sec * S;
 
-  // Climb (TOC at 1887 s) — sign on, service blocked.
+  // Climb — sign on below 10,000 ft AGL (≈ 60 s line-up + 459 s), service blocked.
   assert.equal(canStartService(st, 'hotDrinks').ok, false);
   catchUp(st, at(1900));
-  assert.equal(st.belt.on, false, 'auto sign off after TOC in smooth air');
+  assert.equal(st.belt.on, false, 'auto sign off above 10,000 ft in smooth air');
 
   startService(st, 'hotDrinks', at(1900)); // done 2620, >20 min before first bump at 4104
   startService(st, 'clear', at(2700));
@@ -58,7 +58,7 @@ test('a perfect long-haul flight scores Outstanding with no write-ups', () => {
   announce(st, 'topOfDescent', at(22827 - 10 * 60));
   advancePhase(st, at(22827));
   assert.equal(st.phase, 'DESCENT');
-  assert.equal(st.belt.on, true);
+  assert.equal(st.belt.on, true, 'still on for the TUPAR → TOD chop');
   announce(st, 'prepareLanding', at(22827 + 300));
   const approach = nextStep(st, at(22900)).at;
   advancePhase(st, approach);
@@ -165,7 +165,8 @@ test('auto seatbelt follows phases, climb and turbulence windows', () => {
   assert.equal(autoBeltWanted(st, tl.out + MIN), true);
   const T = tl.off;
   advancePhase(st, T);
-  assert.equal(autoBeltWanted(st, T + 10 * MIN), true, 'climb');
+  assert.equal(autoBeltWanted(st, T + 5 * MIN), true, 'climbing, below 10,000 ft AGL');
+  assert.equal(autoBeltWanted(st, T + 10 * MIN), false, 'above 10,000 ft AGL in smooth air, still climbing');
   assert.equal(autoBeltWanted(st, T + 3000 * S), false, 'smooth cruise');
   assert.equal(autoBeltWanted(st, T + (13922 - 200) * S), true, 'lead into moderate segment');
   setBeltAuto(st, false, T + 3000 * S);
@@ -231,8 +232,70 @@ test('nextStep suggests SimBrief-derived times for every phase', () => {
   const { st, tl } = boarded();
   assert.equal(nextStep(st, tl.out - MIN).at, tl.out);
   advancePhase(st, tl.out + 3 * MIN);
-  assert.equal(nextStep(st, tl.out + 3 * MIN).at, tl.out + 3 * MIN + tl.taxiOutMs);
+  assert.equal(nextStep(st, tl.out + 3 * MIN).label, 'Take-off');
+  assert.equal(nextStep(st, tl.out + 3 * MIN).at, tl.out + 3 * MIN + tl.taxiOutMs - 60 * S, 'suggested while lining up, a minute before wheels-off');
   advancePhase(st, tl.off);
   assert.equal(nextStep(st, tl.off).at, tl.off + 22827 * S);
   assert.equal(nextStep(st, tl.off).label, 'Top of descent');
+});
+
+test('auto seatbelt: on below 10,000 ft AGL, off above it, back on below it in the descent', () => {
+  const { st, tl } = boarded();
+  advancePhase(st, tl.out);
+  const T = tl.off;
+  advancePhase(st, T); // Take-off tapped on entering the runway
+  const { climbAt } = beltAltitudeTimes(st);
+  assert.ok(Math.abs((climbAt - T) / S - (60 + 459)) <= 2, `passes 10,000 ft AGL at T+${(climbAt - T) / S}s`);
+  catchUp(st, climbAt - 20 * S);
+  assert.equal(st.belt.on, true, 'below 10,000 ft');
+  catchUp(st, climbAt + 20 * S);
+  assert.equal(st.belt.on, false, 'above 10,000 ft');
+  assert.match(st.feed.at(-1).text, /OFF — auto, above 10,000 ft/);
+
+  // Top of descent tapped late, clear of the TUPAR → TOD chop: sign stays off above 10,000 ft.
+  const tod = T + 23100 * S;
+  advancePhase(st, tod);
+  assert.equal(st.phase, 'DESCENT');
+  assert.equal(st.belt.on, false, 'descending but still above 10,000 ft AGL');
+  const { descentAt } = beltAltitudeTimes(st);
+  assert.ok(Math.abs((descentAt - tod) / S - (23582 - 22827)) <= 2, `back through 10,000 ft at TOD+${(descentAt - tod) / S}s`);
+  catchUp(st, descentAt - 20 * S);
+  assert.equal(st.belt.on, false);
+  catchUp(st, descentAt + 20 * S);
+  assert.equal(st.belt.on, true, 'below 10,000 ft on the way down');
+  assert.match(st.feed.at(-1).text, /ON — auto, below 10,000 ft/);
+});
+
+test('auto seatbelt: turbulence above 10,000 ft still switches it on; smooth air above 10,000 ft with it on is penalised', () => {
+  const { st, tl } = boarded();
+  advancePhase(st, tl.out);
+  const T = tl.off;
+  advancePhase(st, T);
+  catchUp(st, T + (4104 - 200) * S); // 5 min lead into the first chop at 4104 s
+  assert.equal(st.belt.on, true, 'on ahead of turbulence above 10,000 ft');
+  assert.match(st.feed.filter((e) => e.type === 'belt-on').at(-1).text, /turbulence ahead/);
+
+  const m = boarded();
+  advancePhase(m.st, m.tl.out);
+  advancePhase(m.st, m.tl.off);
+  setBelt(m.st, true, m.tl.off + 1); // manual: left on all the way up
+  catchUp(m.st, m.tl.off + 3000 * S);
+  const smoothSec = m.st.stats.calmBeltSec;
+  assert.ok(Math.abs(smoothSec - (3000 - 519)) <= 30, `smooth air counted from 10,000 ft (${smoothSec}s)`);
+});
+
+test('a flight that never climbs above 10,000 ft AGL keeps the sign on and plans no service', () => {
+  const raw = structuredClone(SAMPLE);
+  for (const f of raw.navlog.fix) f.altitude_feet = String(Math.min(Number(f.altitude_feet), 8000));
+  const o = parseOfp(raw);
+  const t0 = o.times.schedOut - 30 * MIN;
+  const st = createFlight(o, { now: t0, seed: 3 });
+  assert.deepEqual(st.plan.rounds, []);
+  startBoarding(st, t0);
+  const tl = timeline(st);
+  advancePhase(st, tl.out);
+  advancePhase(st, tl.off);
+  catchUp(st, tl.off + 3000 * S);
+  assert.equal(st.belt.on, true);
+  assert.equal(beltAltitudeTimes(st).climbAt, Infinity);
 });

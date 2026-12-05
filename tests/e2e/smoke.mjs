@@ -136,23 +136,50 @@ try {
   await act(page, 'speech-stop');
   assert.ok((await page.evaluate(() => window.__tts.cancelled)) > 0, 'Stop cancels speech');
   await expectTicker(page, /welcome|calm/i);
+  // Top-down cabin: drawn from the A21N layout, passengers walking on while boarding.
+  await page.waitForFunction(() => /Boarding/.test(document.querySelector('.cm-status')?.textContent || ''));
+  assert.match(await page.locator('.cabin-map h2').innerText(), /A321neo · 18\d seats/);
+  const inked = await page.locator('.cm-canvas').evaluate((c) => {
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    return n / (d.length / 4);
+  });
+  assert.ok(inked > 0.15, `cabin map drawn (${(inked * 100).toFixed(0)}% inked)`);
+  await ff(12);
+  // The map only draws while it's on screen, so bring it into view first.
+  const cmStatus = async (re) => {
+    await page.locator('.cabin-map').scrollIntoViewIfNeeded();
+    await page.waitForFunction((src) => new RegExp(src).test(document.querySelector('.cm-status')?.textContent || ''), re.source);
+  };
+  await cmStatus(/Boarding · \d+\/18\d seated/);
+  await act(page, 'nav', '[data-view="briefing"]');
+  await act(page, 'nav', '[data-view="cabin"]');
+  await page.waitForSelector('.cm-canvas');
+  await page.locator('[data-cm-zoom]').click();
+  assert.equal(await page.locator('[data-cm-zoom]').getAttribute('aria-pressed'), 'true');
+  assert.ok((await page.locator('.cm-stage').evaluate((el) => el.offsetWidth)) > 600, 'zoomed map is wider than the screen');
+  await page.locator('[data-cm-zoom]').click();
   await shot(page, 'boarding');
 
   // --- Pushback, with an undo round-trip
-  await ff(30);
+  await ff(18);
   await act(page, 'advance');
-  await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Taxi & Takeoff');
+  await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Taxi & Take-off');
   await act(page, 'undo');
   await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Boarding');
   await act(page, 'advance');
-  await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Taxi & Takeoff');
+  await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Taxi & Take-off');
   assert.equal(await page.locator('.belt-sign').getAttribute('aria-pressed'), 'true', 'Auto sign on for taxi');
   await expectTicker(page);
 
-  // --- Takeoff, climb
-  await ff(20);
+  // --- Take-off (tapped while lining up), climb
+  assert.match(await page.locator('.sec-next .btn.primary').innerText(), /^Take-off$/);
+  await ff(19);
   await act(page, 'advance');
   await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Climb & Cruise');
+  assert.equal(await page.locator('.belt-sign').getAttribute('aria-pressed'), 'true', 'sign stays on below 10,000 ft');
+  assert.match(await page.locator('.alt-hint').innerText(), /Passing 10,000 ft/);
   assert.equal(await page.locator('[data-action="service"][data-item="meal"]').isDisabled(), true, 'no service while climbing');
 
   // Reload mid-flight: state survives.
@@ -160,14 +187,18 @@ try {
   await page.waitForSelector('.belt-sign');
   assert.equal(await phase(page), 'Climb & Cruise');
 
-  // Minutes after takeoff. Smooth-air (sign off) windows in the sample: 31–63, 90–109, 126–178, 206–227, 254–263, 290–361.
+  // Minutes after the Take-off tap. Smooth-air (sign off) windows in the sample: 8.7 (through 10,000 ft) –63, 90–109,
+  // 126–178, 206–227, 254–263, 290–361.
   let tMin = 0;
   const ffTo = async (target) => {
     await ff(target - tMin);
     tMin = target;
   };
-  await ffTo(33); // past TOC (31.5 min) → sign off in smooth air
+  await ffTo(8);
+  assert.equal(await page.locator('.belt-sign').getAttribute('aria-pressed'), 'true', 'still below 10,000 ft');
+  await ffTo(10); // through 10,000 ft (line-up + 459 s) → sign off in smooth air
   await page.waitForFunction(() => document.querySelector('.belt-sign')?.getAttribute('aria-pressed') === 'false');
+  await ffTo(33);
 
   // --- Service: hot drinks well clear of the first chop, then clear, a meal that pauses for turbulence, etc.
   const serve = async (item, untilMin) => {
@@ -175,7 +206,10 @@ try {
     await act(page, 'service', `[data-item="${item}"]`);
     await ffTo(untilMin);
   };
-  await serve('hotDrinks', 46);
+  await serve('hotDrinks', 40);
+  // Trolleys out in the aisle on the cabin map.
+  await cmStatus(/drinks · \d+%/);
+  await ffTo(46);
   await shot(page, 'cruise-service');
   await serve('clear', 57);
   await serve('meal', 64); // sign comes on at 63.4 for the first chop → meal pauses
@@ -187,7 +221,8 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.sec-service .chip.ok').length === 3);
   await ffTo(240); // inside the moderate segment
   await page.waitForSelector('.turb-alert');
-  await expectTicker(page, /knuckles|Hold on tight|type a single word/);
+  await expectTicker(page, /knuckles|Hold on tight|type a single word|bumps|seat in front/);
+  await cmStatus(/Turbulence · everyone seated/);
   await shot(page, 'cruise-turbulence');
   await ffTo(292);
   await serve('snack', 303);
@@ -220,7 +255,10 @@ try {
   await ff(8);
   await act(page, 'advance');
   await page.waitForFunction(() => document.querySelector('.phase-name')?.textContent === 'Deboarding');
-  await ff(5);
+  await ff(3);
+  await cmStatus(/Deboarding · \d+ still aboard/);
+  await shot(page, 'deboarding');
+  await ff(2);
   await act(page, 'finish');
 
   // --- Report

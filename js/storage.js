@@ -8,11 +8,14 @@ export const KEYS = {
   logbook: 'virtualCabin.logbook.v1',
   settings: 'virtualCabin.settings.v1',
   lastUser: 'virtualCabin.simbriefUser.v1',
+  recentCast: 'virtualCabin.recentCast.v1',
 };
+
+const RECENT_CAST_MAX = 60;
 
 // v2: announcements are spoken aloud by default (v1 shipped with speech off).
 export const SETTINGS_VERSION = 2;
-export const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, theme: 'system', speak: true, voice: '', vibrate: true, wakeLock: true };
+export const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, theme: 'system', speak: true, voice: '', vibrate: true, wakeLock: true, tickerSpeed: 'slow' };
 
 function memoryStorage() {
   const m = new Map();
@@ -116,6 +119,16 @@ export function createStore(storage = defaultStorage()) {
     saveSettings: (s) => write(KEYS.settings, s),
     getLastUser: () => read(KEYS.lastUser, ''),
     setLastUser: (u) => write(KEYS.lastUser, u),
+    /** Passenger stories used on recent flights, so the next flight's cast is different. */
+    getRecentCast: () => {
+      const v = read(KEYS.recentCast, []);
+      return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(-RECENT_CAST_MAX) : [];
+    },
+    addRecentCast: (ids) => {
+      const prev = read(KEYS.recentCast, []);
+      const list = (Array.isArray(prev) ? prev : []).filter((x) => typeof x === 'string' && !ids.includes(x));
+      write(KEYS.recentCast, [...list, ...ids].slice(-RECENT_CAST_MAX));
+    },
     logbook,
   };
 }

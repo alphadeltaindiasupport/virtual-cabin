@@ -124,6 +124,8 @@ function airport(a = {}, metarFallback) {
     iata: str(a.iata_code),
     name: str(a.name) || str(a.icao_code) || 'Unknown airport',
     elevationFt: num(a.elevation),
+    lat: num(a.pos_lat),
+    lon: num(a.pos_long),
     tzHours: num(a.timezone),
     runway: str(a.plan_rwy),
     metar: (str(a.metar) || str(metarFallback) || '').replace(/\s+/g, ' ').trim() || null,

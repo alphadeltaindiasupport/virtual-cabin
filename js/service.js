@@ -1,5 +1,6 @@
 // Cabin service planning: which rounds a flight of this length needs, and how long each takes.
 import { CONFIG } from './config.js';
+import { altitudeCrossings } from './profile.js';
 
 /** Buttons the crew can press. `round` is what the item counts as in the service plan. */
 export const SERVICE_ITEMS = {
@@ -20,7 +21,11 @@ export function airborneMinutes(ofp) {
 export function servicePlan(ofp, config = CONFIG) {
   const mins = airborneMinutes(ofp);
   const s = config.service;
-  const plan = s.plans.find((p) => mins <= p.maxAirborneMin) || s.plans.at(-1);
+  // The seatbelt sign stays on below 10,000 ft AGL, so a flight that never climbs above it has no service.
+  const lowLevel = ofp.fixes && altitudeCrossings(ofp, config).climbSec === null;
+  const plan = lowLevel
+    ? { label: `No service (below ${config.seatbelt.altitudeFtAgl.toLocaleString('en-US')} ft)`, rounds: [] }
+    : s.plans.find((p) => mins <= p.maxAirborneMin) || s.plans.at(-1);
   const factor = Math.min(1, Math.max(s.durationScale.minFactor, mins / s.durationScale.referenceAirborneMin));
   const durationsSec = Object.fromEntries(
     Object.entries(s.durationsMin).map(([k, m]) => [k, Math.max(60, Math.round(m * 60 * factor))]),

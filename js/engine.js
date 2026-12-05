@@ -10,6 +10,7 @@ import { detectTurbulence } from './turbulence.js';
 import { servicePlan, planProgress, SERVICE_ITEMS, ROUND_LABELS } from './service.js';
 import { generatePassengers } from './passengers.js';
 import { makeRng, hashString } from './rng.js';
+import { altitudeCrossings } from './profile.js';
 
 export const MIN = 60_000;
 const SEC = 1000;
@@ -21,7 +22,7 @@ export function defaultAnchorMode(ofp, now, config = CONFIG) {
   return diffMin <= config.schedule.autoAbsoluteWindowMin ? 'absolute' : 'relative';
 }
 
-export function createFlight(ofp, { now, seed } = {}) {
+export function createFlight(ofp, { now, seed, castAvoid = [] } = {}) {
   if (!Number.isFinite(now)) throw new Error('createFlight needs `now`');
   const flightSeed = seed ?? hashString(`${ofp.id}:${now}`);
   const rng = makeRng(flightSeed);
@@ -35,6 +36,7 @@ export function createFlight(ofp, { now, seed } = {}) {
     started: false,
     anchor: { mode: defaultAnchorMode(ofp, now), leadMin: CONFIG.schedule.relativeLeadMin, offsetMs: 0 },
     pax: generatePassengers(paxTotal, rng),
+    castAvoid: castAvoid.slice(-60), // passenger stories from recent flights, used less often
     plan: servicePlan(ofp),
     turbulence: detectTurbulence(ofp).map((s) => ({ ...s, status: 'pending', beltOffSec: 0, startedAt: null, endedAt: null })),
     phase: 'BOARDING',
@@ -142,7 +144,8 @@ export function nextStep(state, now) {
     case 'BOARDING':
       return { action: 'advance', to: 'TAXI_TAKEOFF', label: 'Doors closed · Pushback', at: tl.out };
     case 'TAXI_TAKEOFF':
-      return { action: 'advance', to: 'CLIMB_CRUISE', label: 'Takeoff · Wheels up', at: a.out + tl.taxiOutMs };
+      // Tapped while lining up on the runway, a moment before SimBrief's wheels-off time.
+      return { action: 'advance', to: 'CLIMB_CRUISE', label: 'Take-off', at: a.out + tl.taxiOutMs - CONFIG.seatbelt.lineUpSec * SEC };
     case 'CLIMB_CRUISE':
       return { action: 'advance', to: 'DESCENT', label: 'Top of descent', at: a.off + tl.todMs };
     case 'DESCENT':
@@ -212,21 +215,47 @@ function turbulenceNear(state, t) {
   });
 }
 
+/**
+ * Estimated moments the aircraft passes the seatbelt altitude (10,000 ft AGL by default): `climbAt`
+ * on the way up, counted from the Take-off tap plus the line-up time; `descentAt` on the way down,
+ * counted from the Top of descent tap. Infinity / the TOD itself when the flight never gets that high.
+ */
+export function beltAltitudeTimes(state) {
+  const a = state.actual;
+  const c = altitudeCrossings(state.ofp);
+  const never = c.climbSec === null;
+  const climbAt = a.off ? (never ? Infinity : a.off + (CONFIG.seatbelt.lineUpSec + c.climbSec) * SEC) : null;
+  let descentAt = null;
+  if (a.tod) {
+    const todSec = state.ofp.todSec ?? timeline(state).todMs / SEC;
+    descentAt = never ? a.tod : a.tod + Math.max(0, c.descentSec - todSec) * SEC;
+  }
+  return { climbAt, descentAt, neverAbove: never };
+}
+
+/** Above the seatbelt altitude (estimated): after climbing through it, before descending back through it. */
+export function aboveBeltAltitude(state, t) {
+  const { climbAt, descentAt } = beltAltitudeTimes(state);
+  if (state.phase === 'CLIMB_CRUISE') return climbAt !== null && t >= climbAt;
+  if (state.phase === 'DESCENT') return descentAt !== null && t < descentAt && climbAt !== null && climbAt !== Infinity;
+  return false;
+}
+
+/** Auto rule: on for taxi and take-off, below 10,000 ft AGL and near turbulence; off above 10,000 ft in smooth air. */
 export function autoBeltWanted(state, t) {
   switch (state.phase) {
     case 'TAXI_TAKEOFF':
-    case 'DESCENT':
     case 'LANDING':
       return true;
-    case 'CLIMB_CRUISE': {
-      const tl = timeline(state, t);
-      if (t < state.actual.off + tl.tocMs) return true;
-      return turbulenceNear(state, t);
-    }
+    case 'CLIMB_CRUISE':
+    case 'DESCENT':
+      return !aboveBeltAltitude(state, t) || turbulenceNear(state, t);
     default:
       return false;
   }
 }
+
+const beltAltLabel = () => `${CONFIG.seatbelt.altitudeFtAgl.toLocaleString('en-US')} ft`;
 
 function setBeltInternal(state, on, t, events, why) {
   if (state.belt.on === on) return;
@@ -240,8 +269,10 @@ function applyAutoBelt(state, t, events) {
   const want = autoBeltWanted(state, t);
   if (want === state.belt.on) return;
   let why = 'auto';
-  if (want && state.phase === 'CLIMB_CRUISE' && turbulenceNear(state, t)) why = 'auto, turbulence ahead';
-  else if (!want && state.phase === 'CLIMB_CRUISE') why = 'auto, smooth air';
+  const airborne = state.phase === 'CLIMB_CRUISE' || state.phase === 'DESCENT';
+  if (want && airborne && aboveBeltAltitude(state, t)) why = 'auto, turbulence ahead';
+  else if (want && airborne) why = `auto, below ${beltAltLabel()}`;
+  else if (!want && airborne) why = `auto, above ${beltAltLabel()}`;
   setBeltInternal(state, want, t, events, why);
 }
 
@@ -426,10 +457,9 @@ function step(state, t, dt, events) {
     }
   }
 
-  // Seatbelt sign left on in smooth cruise.
-  if (state.phase === 'CLIMB_CRUISE' && state.belt.on) {
-    const tl = timeline(state, t);
-    if (t >= state.actual.off + tl.tocMs && !turbulenceNear(state, t)) {
+  // Seatbelt sign left on in smooth air above 10,000 ft.
+  if (state.belt.on && (state.phase === 'CLIMB_CRUISE' || state.phase === 'DESCENT')) {
+    if (aboveBeltAltitude(state, t) && !turbulenceNear(state, t)) {
       state.stats.calmBeltSec += dt;
       if (!state.stats.calmWarned && state.stats.calmBeltSec >= CONFIG.seatbelt.calmCruiseGraceMin * 60) {
         state.stats.calmWarned = true;

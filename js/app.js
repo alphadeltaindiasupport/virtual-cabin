@@ -9,6 +9,8 @@ import { fmtZ, fmtLocal, fmtRel } from './format.js';
 import { createSpeaker } from './speech.js';
 import { cabinThoughts, thoughtsKey } from './thoughts.js';
 import { createTicker } from './ticker.js';
+import { createCabinMap } from './cabinmap.js';
+import { flightCast, seatStory } from './cast.js';
 import * as V from './views.js';
 
 const store = createStore();
@@ -34,9 +36,24 @@ let wakeLock = null;
 let logbookCache = null; // parsed logbook; reset whenever it changes
 
 const speaker = createSpeaker();
+// Recently shown thoughts, so the ticker doesn't repeat itself.
+const RECENT_THOUGHTS = 40;
+let recentThoughts = [];
+function nextThoughts(salt) {
+  if (!ctx.flight?.started) return [];
+  const list = cabinThoughts(ctx.flight, Date.now(), { salt, avoid: new Set(recentThoughts) });
+  recentThoughts = [...recentThoughts, ...list.map((t) => t.text)].slice(-RECENT_THOUGHTS);
+  return list;
+}
+const cabinMap = createCabinMap({
+  getFlight: () => ctx.flight,
+  describeSeat: (seat) => (ctx.flight ? seatStory(ctx.flight, seat) : ''),
+});
 const ticker = createTicker({
-  getItems: (salt) => (ctx.flight?.started ? cabinThoughts(ctx.flight, Date.now(), { salt }) : []),
+  getItems: nextThoughts,
   getKey: () => thoughtsKey(ctx.flight),
+  getSpeed: () => ctx.settings.tickerSpeed,
+  onShow: (seat) => cabinMap.bubble(seat),
 });
 
 function logbookList() {
@@ -114,6 +131,7 @@ function updateLive() {
     if (text !== null && el.textContent !== text) el.textContent = text;
   }
   ticker.sync();
+  cabinMap.sync();
 }
 
 // ------------------------------------------------------------------ persistence & feedback
@@ -255,7 +273,14 @@ function setView(view) {
 // ------------------------------------------------------------------ flight lifecycle
 
 function onOfpLoaded(ofp) {
-  ctx.flight = E.createFlight(ofp, { now: Date.now() });
+  ctx.flight = E.createFlight(ofp, { now: Date.now(), castAvoid: store.getRecentCast() });
+  recentThoughts = [];
+  // Remember this flight's passenger stories so the next flight meets different people.
+  try {
+    store.addRecentCast(flightCast(ctx.flight).map((m) => m.purpose));
+  } catch {
+    /* cosmetic only */
+  }
   ctx.ui.error = null;
   dueNotified = '';
   save();
