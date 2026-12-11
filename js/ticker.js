@@ -4,12 +4,17 @@
 // runs dry. When the cabin situation changes (thoughtsKey), thoughts not yet on screen are replaced
 // with new ones, so reactions follow straight behind whatever is currently showing.
 // Tap to pause. With "reduce motion" on, thoughts rotate in place instead of scrolling.
+// The speed is a setting; the default is slow enough to read each thought comfortably.
 import { esc } from './format.js';
 import { THOUGHT_ICONS } from './thoughts.js';
 
-const SPEED_PX_S = 60;
+/** Scroll speed (px/s) and, with reduced motion, how long each thought stays up. */
+export const TICKER_SPEEDS = {
+  slow: { label: 'Slow', pxPerSec: 24, rotateMs: 10_000 },
+  medium: { label: 'Medium', pxPerSec: 40, rotateMs: 7000 },
+  fast: { label: 'Fast', pxPerSec: 60, rotateMs: 5000 },
+};
 const GAP_PX = 14; // matches .ticker-track gap
-const ROTATE_MS = 6000;
 
 export const TICKER_HTML = `
   <div class="ticker" data-ticker role="marquee" aria-label="Passenger thoughts (tap to pause)">
@@ -17,12 +22,14 @@ export const TICKER_HTML = `
     <div class="ticker-view"><div class="ticker-track"></div></div>
   </div>`;
 
-const itemHtml = (t) => `<span class="tk-item ${t.mood} t-${t.type}"><span class="tk-who">${THOUGHT_ICONS[t.type] || ''} ${esc(t.seat)}</span><span class="tk-q">“${esc(t.text)}”</span></span>`;
+const itemHtml = (t) => `<span class="tk-item ${t.mood} t-${t.type}" data-seat="${esc(t.seat)}"><span class="tk-who">${THOUGHT_ICONS[t.type] || ''} ${esc(t.seat)}${t.name ? ` <span class="tk-name">${esc(t.name)}</span>` : ''}${t.face ? ` <span class="tk-face" title="Their mood right now">${t.face}</span>` : ''}</span><span class="tk-q">“${esc(t.text)}”</span></span>`;
 
 /**
- * @param {{ getItems: (salt: number) => object[], getKey: () => string }} source
+ * @param {{ getItems: (salt: number) => object[], getKey: () => string, getSpeed?: () => string, onShow?: (seat: string) => void }} source
+ * `onShow` is called with a thought's seat as it scrolls into view, so the cabin map can point at the speaker.
  */
-export function createTicker({ getItems, getKey }) {
+export function createTicker({ getItems, getKey, getSpeed = () => 'slow', onShow = () => {} }) {
+  const speed = () => TICKER_SPEEDS[getSpeed()] || TICKER_SPEEDS.slow;
   const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => !!reduce?.matches;
   let root = null;
@@ -59,6 +66,17 @@ export function createTicker({ getItems, getKey }) {
     rotAt = Date.now();
     track.innerHTML = rotItems[0] ? itemHtml(rotItems[0]) : '';
     track.style.transform = '';
+    if (rotItems[0]) onShow(rotItems[0].seat);
+  }
+
+  /** Tell the cabin map about thoughts whose start has scrolled into view. */
+  function announceVisible() {
+    for (const child of track.children) {
+      if (x + child.offsetLeft > viewW - 40) break;
+      if (child.dataset.shown) continue;
+      child.dataset.shown = '1';
+      onShow(child.dataset.seat);
+    }
   }
 
   // ---- scrolling
@@ -76,7 +94,7 @@ export function createTicker({ getItems, getKey }) {
     const dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
     last = t;
     if (!paused) {
-      x -= SPEED_PX_S * dt;
+      x -= speed().pxPerSec * dt;
       const first = track.firstElementChild;
       if (first) {
         const w = first.offsetWidth + GAP_PX;
@@ -88,6 +106,7 @@ export function createTicker({ getItems, getKey }) {
       }
       if (!dry && x + trackW < viewW + 40) append();
       place();
+      announceVisible();
     }
     raf = requestAnimationFrame(frame);
   }
@@ -142,11 +161,14 @@ export function createTicker({ getItems, getKey }) {
       if (k !== key) {
         key = k;
         rotateFill();
-      } else if (!paused && rotItems.length > 1 && Date.now() - rotAt >= ROTATE_MS) {
+      } else if (!paused && rotItems.length > 1 && Date.now() - rotAt >= speed().rotateMs) {
         rotIdx = (rotIdx + 1) % rotItems.length;
         rotAt = Date.now();
         if (rotIdx === 0) rotateFill();
-        else track.innerHTML = itemHtml(rotItems[rotIdx]);
+        else {
+          track.innerHTML = itemHtml(rotItems[rotIdx]);
+          onShow(rotItems[rotIdx].seat);
+        }
       }
       return;
     }

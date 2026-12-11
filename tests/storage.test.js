@@ -111,3 +111,19 @@ test('settings: speech is on by default and switched on once for installs from b
   old.saveSettings({ ...migrated, speak: false });
   assert.equal(old.loadSettings().speak, false, 'turning it off after the upgrade sticks');
 });
+
+test('recent passenger storylines are remembered (most recent 60, no duplicates) and survive bad data', () => {
+  const storage = fakeStorage();
+  const store = createStore(storage);
+  assert.deepEqual(store.getRecentCast(), []);
+  store.addRecentCast(['ski', 'wine', 'pitch']);
+  store.addRecentCast(['wine', 'thesis']);
+  assert.deepEqual(store.getRecentCast(), ['ski', 'pitch', 'wine', 'thesis']);
+  store.addRecentCast(Array.from({ length: 70 }, (_, i) => `p${i}`));
+  const list = store.getRecentCast();
+  assert.equal(list.length, 60);
+  assert.equal(list.at(-1), 'p69');
+  storage.setItem(KEYS.recentCast, '{"broken":');
+  assert.deepEqual(store.getRecentCast(), []);
+  assert.equal(store.loadSettings().tickerSpeed, 'slow', 'thoughts scroll slowly by default');
+});

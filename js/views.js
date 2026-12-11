@@ -4,9 +4,13 @@
 import { CONFIG, PHASES, PHASE_LABELS } from './config.js';
 import * as E from './engine.js';
 import { SERVICE_ITEMS, ROUND_LABELS } from './service.js';
-import { categoryScores, satisfactionByType, overallScore } from './scoring.js';
+import { categoryScores, satisfactionByType, overallScore, gradeFor } from './scoring.js';
 import { esc, fmtZ, fmtAt, fmtDuration, fmtDelayMin, fmtFl, fmtDate, titleCase } from './format.js';
-import { TICKER_HTML } from './ticker.js';
+import { TICKER_HTML, TICKER_SPEEDS } from './ticker.js';
+import { altitudeCrossings } from './profile.js';
+import { seatingPlan } from './seating.js';
+import { cabinMapHtml } from './cabinmap.js';
+import { cabinMood } from './mood.js';
 
 const sec = (key, html, slot = 'top', cls = '') => ({ key, html, slot, cls });
 const live = (kind, at, extra = '') => `<span data-live="${kind}"${at !== undefined ? ` data-at="${at}"` : ''}${extra}></span>`;
@@ -19,7 +23,7 @@ export const ICONS = {
 };
 
 const INTENSITY = { light: 'Light', moderate: 'Moderate', severe: 'Severe' };
-const SHORT_PHASE = { BOARDING: 'Board', TAXI_TAKEOFF: 'Takeoff', CLIMB_CRUISE: 'Cruise', DESCENT: 'Descent', LANDING: 'Landing', DEBOARDING: 'Deboard' };
+const SHORT_PHASE = { BOARDING: 'Board', TAXI_TAKEOFF: 'Take-off', CLIMB_CRUISE: 'Cruise', DESCENT: 'Descent', LANDING: 'Landing', DEBOARDING: 'Deboard' };
 const scoreClass = (s) => (s === null || s === undefined ? '' : s >= 80 ? 'good' : s >= 55 ? 'mid' : 'bad');
 const placeName = (n) => esc(titleCase(String(n || '').replace(/\b(INTL|INTERNATIONAL|AIRPORT|ARPT)\b/gi, '').replace(/\s+/g, ' ').trim()));
 
@@ -125,7 +129,7 @@ export function briefingView(ctx) {
       <table class="times">
         <thead><tr><th></th><th>UTC</th><th>Local</th></tr></thead>
         <tbody>
-          ${[['Off-block', tl.out, o.times.origTzHours], ['Takeoff', tl.off, o.times.origTzHours], ['Landing', tl.on, o.times.destTzHours], ['On-block', tl.in, o.times.destTzHours]]
+          ${[['Off-block', tl.out, o.times.origTzHours], ['Take-off', tl.off, o.times.origTzHours], ['Landing', tl.on, o.times.destTzHours], ['On-block', tl.in, o.times.destTzHours]]
     .map(([label, t, tz]) => `<tr><th>${label}</th><td>${fmtZ(t)}</td><td>${fmtAt(t, tz)}</td></tr>`).join('')}
         </tbody>
       </table>
@@ -145,7 +149,7 @@ export function briefingView(ctx) {
     <div class="card">
       <h2>Turbulence forecast</h2>
       ${f.turbulence.length ? `<ul class="turb-list">${f.turbulence.map((s) => turbItem(s, null)).join('')}</ul>` : '<p class="muted">Smooth air expected all the way. 🎉</p>'}
-      <p class="hint">From wind and temperature jumps between navlog fixes, SimBrief's shear values, and gusty or convective METARs. Times are after takeoff.</p>
+      <p class="hint">From wind and temperature jumps between navlog fixes, SimBrief's shear values, and gusty or convective METARs. Times are after take-off.</p>
     </div>`));
 
   out.push(sec('brief-wx', `
@@ -176,7 +180,7 @@ function paxMix(pax) {
 function turbItem(s, now) {
   let when;
   if (s.kind === 'arrival') when = 'on approach';
-  else if (s.kind === 'departure') when = 'after takeoff';
+  else if (s.kind === 'departure') when = 'after take-off';
   else when = `T+${fmtDuration(s.startSec * 1000)}`;
   let status = '';
   if (now !== null && s.status === 'active') status = '<span class="badge live">now</span>';
@@ -192,7 +196,7 @@ function turbItem(s, now) {
 
 const PHASE_HELP = {
   BOARDING: 'Passengers are boarding. Make the welcome announcement before pushback.',
-  TAXI_TAKEOFF: 'Cabin secured for departure. Tap when the wheels leave the runway.',
+  TAXI_TAKEOFF: 'Cabin secured for departure. Tap Take-off as you line up on the runway.',
   CLIMB_CRUISE: 'Run the service while the seatbelt sign is off. Watch the turbulence ahead.',
   DESCENT: 'Cabin secured for arrival. Announce the descent and prepare for landing.',
   LANDING: 'Final approach. Tap Landed at touchdown.',
@@ -200,9 +204,37 @@ const PHASE_HELP = {
   DEBOARDING: 'Passengers are leaving. Finish the flight to see their verdict.',
 };
 
-export function liveMood(flight) {
+/** The score the flight is heading for, if it ended like this. */
+export function projectedScore(flight) {
   const cats = categoryScores(flight);
   return overallScore(satisfactionByType(cats, flight.pax));
+}
+
+const MOOD_CLASS = { good: 'good', mid: 'mid', bad: 'bad' };
+const trendArrow = (m) => (!m || Math.abs(m.trend) < 1.5 ? '' : m.trend > 0 ? '↑' : '↓');
+
+/** Cabin mood right now: per passenger type, and what is moving it. */
+function moodCard(f, m) {
+  if (!m) return '';
+  const projected = projectedScore(f);
+  const types = Object.entries(CONFIG.passengers.types).filter(([t]) => (f.pax.mix[t] || 0) > 0 && m.byType[t] !== null);
+  const drivers = [...m.drivers.filter((d) => d.value < 0).slice(0, 3), ...m.drivers.filter((d) => d.value > 0).slice(0, 2)];
+  const trend = Math.abs(m.trend) >= 1.5 ? `<small>${m.trend > 0 ? '↑ up' : '↓ down'} ${Math.abs(Math.round(m.trend))} in ${CONFIG.mood.trendMin} min</small>` : '<small>steady</small>';
+  return `
+    <div class="card mood-now">
+      <div class="mood-head">
+        <h2>Cabin mood</h2>
+        <div class="mood-big ${MOOD_CLASS[m.tone]}"><span aria-hidden="true">${m.face}</span> <b>${m.value}</b>${trend}</div>
+      </div>
+      <div class="mix">
+        ${types.map(([t, c]) => {
+    const v = Math.round(m.byType[t]);
+    return `<div class="mix-row"><span class="mix-label">${esc(c.label)} <small>×${f.pax.mix[t]}</small></span><span class="bar"><i class="${MOOD_CLASS[v >= 75 ? 'good' : v >= 58 ? 'mid' : 'bad']}" style="width:${v}%"></i></span><span class="mix-n">${v}</span></div>`;
+  }).join('')}
+      </div>
+      ${drivers.length ? `<ul class="mood-drivers">${drivers.map((d) => `<li class="${d.value < 0 ? 'neg' : 'pos'}"><span>${esc(d.label)}</span><b>${d.value > 0 ? '+' : '−'}${Math.max(1, Math.round(Math.abs(d.value)))}</b></li>`).join('')}</ul>` : '<p class="hint">Nothing in particular — a calm cabin.</p>'}
+      <p class="hint">Projected score <b>${projected}</b> · ${esc(gradeFor(projected))}</p>
+    </div>`;
 }
 
 export function cabinView(ctx) {
@@ -210,13 +242,13 @@ export function cabinView(ctx) {
   const now = ctx.now;
   const o = f.ofp;
   const out = [];
-  const mood = liveMood(f);
+  const mood = cabinMood(f, now);
 
   out.push(sec('top', `
     <header class="topbar">
       <div class="tb-flight"><b>${esc(o.callsign || '')}</b><span>${esc(o.origin.icao)} → ${esc(o.destination.icao)}</span></div>
       <div class="tb-clock">${live('clock')}<small>${live('clock-local')} local</small></div>
-      <div class="tb-mood ${scoreClass(mood)}" title="Live passenger satisfaction"><small>Mood</small><b>${mood}</b></div>
+      <div class="tb-mood ${mood ? MOOD_CLASS[mood.tone] : ''}" title="Cabin mood right now, 0–100 (content ≈ 80)"><small>Mood</small><b>${mood ? `${mood.value}<i class="tb-trend">${trendArrow(mood)}</i>` : '—'}</b></div>
     </header>`));
 
   const idx = PHASES.indexOf(f.phase);
@@ -227,6 +259,10 @@ export function cabinView(ctx) {
 
   // Passenger thoughts. Static shell: the ticker controller fills and scrolls it, so re-renders never restart it.
   out.push(sec('ticker', TICKER_HTML));
+
+  // Top-down cabin. Static shell per aircraft: the cabin map controller draws into its canvas.
+  const L = seatingPlan(f).layout;
+  out.push(sec('cabinmap', cabinMapHtml(`${L.name} · ${L.seatCount} seats`)));
 
   // Alerts: delay and active turbulence.
   const alerts = [];
@@ -268,7 +304,8 @@ export function cabinView(ctx) {
         <span class="switch-track"><i></i></span>
         <span class="switch-label">Auto</span>
       </label>
-      <p class="hint">${f.belt.auto ? 'Auto: on for taxi, takeoff, climb, forecast turbulence, descent and landing. Tap the sign to take manual control.' : 'Manual. Remember the sign for turbulence, takeoff and landing — and switch it off in smooth air.'}</p>
+      <p class="hint">${f.belt.auto ? 'Auto: on below 10,000 ft AGL and for turbulence, off above 10,000 ft in smooth air. Tap the sign to take manual control.' : 'Manual. The sign belongs on below 10,000 ft AGL and for turbulence — and off above 10,000 ft in smooth air.'}</p>
+      ${beltAltitudeHint(f, now)}
     </div>`, 'a'));
 
   // Announcements.
@@ -285,6 +322,7 @@ export function cabinView(ctx) {
       </div>
     </div>`, 'a'));
 
+  out.push(sec('mood', moodCard(f, mood), 'b'));
   out.push(sec('service', serviceCard(f), 'b'));
   out.push(sec('route', routeCard(f, now), 'b'));
 
@@ -303,6 +341,21 @@ export function cabinView(ctx) {
       <button class="btn ghost danger" type="button" data-action="abandon">Abandon flight</button>
     </nav>`, 'b'));
   return out;
+}
+
+/** When the flight passes 10,000 ft AGL (estimated from the SimBrief profile). */
+function beltAltitudeHint(f, now) {
+  const alt = CONFIG.seatbelt.altitudeFtAgl.toLocaleString('en-US');
+  const t = E.beltAltitudeTimes(f);
+  let text = '';
+  if (t.neverAbove) text = `This flight stays below ${alt} ft — the sign stays on.`;
+  else if (f.phase === 'BOARDING' || f.phase === 'TAXI_TAKEOFF') {
+    const c = altitudeCrossings(f.ofp);
+    const min = Math.round((CONFIG.seatbelt.lineUpSec + c.climbSec) / 60);
+    text = `Passing ${alt} ft about ${min} min after take-off${c.fromNavlog ? '' : ' (estimate)'}.`;
+  } else if (f.phase === 'CLIMB_CRUISE' && t.climbAt > now) text = `Passing ${alt} ft ≈ ${fmtZ(t.climbAt)} · ${live('rel', t.climbAt)}`;
+  else if (f.phase === 'DESCENT' && t.descentAt > now) text = `Back below ${alt} ft ≈ ${fmtZ(t.descentAt)} · ${live('rel', t.descentAt)}`;
+  return text ? `<p class="hint alt-hint">${text}</p>` : '';
 }
 
 function serviceCard(f) {
@@ -328,7 +381,7 @@ function serviceCard(f) {
   const blocker = !a && inService ? checks.find(([k, c]) => !c.ok && k !== 'clear')?.[1].reason : '';
   let note = '';
   if (!inService) {
-    note = PHASES.indexOf(f.phase) < PHASES.indexOf('CLIMB_CRUISE') ? 'Service starts after takeoff, once the seatbelt sign is off.' : 'Service is over for this flight.';
+    note = PHASES.indexOf(f.phase) < PHASES.indexOf('CLIMB_CRUISE') ? 'Service starts after take-off, once the seatbelt sign is off.' : 'Service is over for this flight.';
   } else if (blocker) note = blocker;
   return `
     <div class="card">
@@ -362,7 +415,7 @@ function routeCard(f, now) {
       <p class="pos">${where}</p>
       ${upcoming.length ? `<ul class="turb-list">${stable.map((s) => turbItem(s, now)).join('')}</ul>` : '<p class="muted">No more turbulence forecast.</p>'}
       ${passed ? `<p class="hint">${passed} segment${passed > 1 ? 's' : ''} behind you.</p>` : ''}
-      <p class="hint">Position is estimated from time since takeoff.</p>
+      <p class="hint">Position is estimated from time since take-off.</p>
     </div>`;
 }
 
@@ -391,9 +444,27 @@ export function reportView(entry, { fresh = false } = {}) {
   out.push(sec('report-cats', `
     <div class="card">
       <h2>Breakdown</h2>
-      ${Object.entries(CONFIG.categories).map(([k, c]) => {
+      ${Object.entries(CONFIG.categories).filter(([k]) => k !== 'mood' || entry.mood).map(([k, c]) => {
     const s = entry.categories[k];
     const list = items(k);
+    if (k === 'mood') {
+      const m = entry.mood;
+      const types = Object.entries(m.byType || {}).filter(([, v]) => v !== null).map(([t, v]) => `${CONFIG.passengers.types[t]?.label.split(' ')[0] ?? t} ${v}`).join(' · ');
+      return `
+          <details class="cat">
+            <summary>
+              <span class="cat-label">${c.label}</span>
+              <span class="bar"><i class="${scoreClass(s)}" style="width:${s ?? 0}%"></i></span>
+              <span class="cat-score">${s ?? '—'}</span>
+            </summary>
+            <ul class="items">
+              <li><span>Average mood</span><span>${m.avg}</span></li>
+              <li class="${m.low.value < 58 ? 'neg' : ''}"><span>Lowest moment <small>${fmtZ(m.low.at)}${m.low.reason ? ` · ${esc(m.low.reason)}` : ''}</small></span><span>${m.low.value}</span></li>
+              <li class="${m.end >= 75 ? 'pos' : m.end < 58 ? 'neg' : ''}"><span>At the end of the flight</span><span>${m.end}</span></li>
+              ${types ? `<li><span><small>By passenger type: ${esc(types)}</small></span><span></span></li>` : ''}
+            </ul>
+          </details>`;
+    }
     return `
           <details class="cat">
             <summary>
@@ -410,6 +481,8 @@ export function reportView(entry, { fresh = false } = {}) {
   }).join('')}
     </div>`));
 
+  if (entry.mood?.series?.length > 1) out.push(sec('report-mood', moodChartCard(entry)));
+
   out.push(sec('report-pax', `
     <div class="card">
       <h2>Passengers</h2>
@@ -424,7 +497,7 @@ export function reportView(entry, { fresh = false } = {}) {
       ${entry.comments.length ? entry.comments.map((c) => `
         <blockquote class="comment ${c.mood}">
           <p>“${esc(c.text)}”</p>
-          <footer>Seat ${esc(c.seat)} · ${esc(c.label)}</footer>
+          <footer>Seat ${esc(c.seat)}${c.name ? ` · ${esc(c.name)}` : ''} · ${esc(c.label)}</footer>
         </blockquote>`).join('') : '<p class="muted">No comments.</p>'}
     </div>`));
 
@@ -434,7 +507,7 @@ export function reportView(entry, { fresh = false } = {}) {
       ${entry.writeUps.length ? `<ul class="writeups">${entry.writeUps.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p class="muted">None — clean tech log. ✓</p>'}
     </div>`));
 
-  const rows = [['Off-block', 'out', 'departureMin'], ['Takeoff', 'off'], ['Landing', 'on'], ['On-block', 'in', 'arrivalMin']];
+  const rows = [['Off-block', 'out', 'departureMin'], ['Take-off', 'off'], ['Landing', 'on'], ['On-block', 'in', 'arrivalMin']];
   out.push(sec('report-times', `
     <div class="card">
       <h2>Times</h2>
@@ -449,6 +522,55 @@ export function reportView(entry, { fresh = false } = {}) {
     ? `<div class="sticky-actions"><button class="btn primary big" type="button" data-action="nav" data-view="setup">Plan the next flight</button><button class="btn ghost" type="button" data-action="nav" data-view="logbook">${ICONS.book} Logbook</button></div>`
     : `<div class="sticky-actions"><button class="btn big" type="button" data-action="nav" data-view="logbook">Back to logbook</button><button class="btn ghost danger" type="button" data-action="delete-entry" data-id="${esc(entry.id)}">Delete entry</button></div>`));
   return out;
+}
+
+/** Cabin mood through the flight: one line (the cabin average) with take-off and landing marked. */
+function moodChartCard(entry) {
+  const m = entry.mood;
+  const vals = m.series;
+  const step = m.stepMin * 60_000;
+  const times = vals.map((_, i) => (i === vals.length - 1 && m.endAt ? m.endAt : m.start + i * step));
+  const W = 320;
+  const H = 150;
+  const pad = { l: 26, r: 12, t: 14, b: 24 };
+  const t0 = times[0];
+  const t1 = Math.max(times.at(-1), t0 + 1);
+  const x = (t) => pad.l + ((t - t0) / (t1 - t0)) * (W - pad.l - pad.r);
+  const y = (v) => pad.t + (1 - v / 100) * (H - pad.t - pad.b);
+  const pts = vals.map((v, i) => `${x(times[i]).toFixed(1)},${y(v).toFixed(1)}`);
+  const line = `M${pts.join('L')}`;
+  const area = `${line}L${x(t1).toFixed(1)},${y(0)}L${x(t0).toFixed(1)},${y(0)}Z`;
+  const lo = vals.indexOf(Math.min(...vals));
+  const grid = [25, 50, 75, 100].map((v) => `<line class="mc-grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="mc-axis" x="${pad.l - 6}" y="${y(v) + 3}" text-anchor="end">${v}</text>`).join('');
+  const marks = [['Take-off', entry.actual.off], ['Landing', entry.actual.on]]
+    .filter(([, t]) => t && t > t0 && t < t1)
+    .map(([label, t]) => `<line class="mc-mark" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${pad.t}" y2="${y(0)}"/><text class="mc-axis" x="${x(t).toFixed(1)}" y="${H - 8}" text-anchor="middle">${label}</text>`)
+    .join('');
+  const loX = x(times[lo]);
+  const loLabel = `<text class="mc-label" x="${Math.min(W - pad.r - 2, Math.max(pad.l + 2, loX)).toFixed(1)}" y="${(y(vals[lo]) + 16).toFixed(1)}" text-anchor="${loX < pad.l + 30 ? 'start' : loX > W - pad.r - 30 ? 'end' : 'middle'}">low ${vals[lo]}</text>`;
+  const endLabel = `<text class="mc-label" x="${(x(t1) - 6).toFixed(1)}" y="${(y(vals.at(-1)) - 8).toFixed(1)}" text-anchor="end">${vals.at(-1)}</text>`;
+  const rows = vals.map((v, i) => ({ t: times[i], v })).filter((r, i) => i % 6 === 0 || i === vals.length - 1);
+  return `
+    <div class="card mood-card">
+      <h2>Cabin mood through the flight</h2>
+      <div class="mood-chart" data-series="${vals.join(',')}" data-times="${times.join(',')}" data-xy="${pts.join(' ')}" data-w="${W}">
+        <svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="Average cabin mood from boarding to the end of the flight: started at ${vals[0]}, lowest ${vals[lo]} at ${fmtZ(times[lo])}, ended at ${vals.at(-1)} out of 100. Use the arrow keys to read values.">
+          ${grid}${marks}
+          <path class="mc-area" d="${area}"/>
+          <path class="mc-line" d="${line}"/>
+          <circle class="mc-dot" cx="${loX.toFixed(1)}" cy="${y(vals[lo]).toFixed(1)}" r="4"/>
+          <circle class="mc-dot" cx="${x(t1).toFixed(1)}" cy="${y(vals.at(-1)).toFixed(1)}" r="4"/>
+          ${loLabel}${endLabel}
+          <line class="mc-cross" x1="0" x2="0" y1="${pad.t}" y2="${y(0)}" visibility="hidden"/>
+          <circle class="mc-dot mc-hover" r="4" cx="0" cy="0" visibility="hidden"/>
+        </svg>
+        <div class="mc-tip" hidden></div>
+      </div>
+      <p class="hint">Average mood of everyone on board (content ≈ 80). ${m.low.reason ? `Lowest at ${fmtZ(m.low.at)}: ${esc(m.low.reason)}.` : ''}</p>
+      <details class="mc-table"><summary>Show as table</summary>
+        <table class="times"><thead><tr><th>Time</th><th>Mood</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${fmtZ(r.t)}</td><td>${r.v}</td></tr>`).join('')}</tbody></table>
+      </details>
+    </div>`;
 }
 
 // ------------------------------------------------------------------ logbook
@@ -538,6 +660,8 @@ export function settingsModal(s, speech = { supported: false, voices: [] }) {
       </select>
       <button class="btn" type="button" data-action="test-voice">Test</button>
     </div>` : ''}
+    <div class="label">Passenger thoughts scroll speed</div>
+    <div class="seg" role="radiogroup" aria-label="Passenger thoughts scroll speed">${Object.entries(TICKER_SPEEDS).map(([v, o]) => `<label class="seg-opt"><input type="radio" name="tickerSpeed" value="${v}" data-setting="tickerSpeed" ${(s.tickerSpeed || 'slow') === v ? 'checked' : ''}><span>${o.label}</span></label>`).join('')}</div>
     ${toggle('vibrate', 'Vibrate on alerts', 'Turbulence, seatbelt changes and phase reminders.')}
     ${toggle('wakeLock', 'Keep screen awake', 'While the cabin view is open.')}
     <p class="hint">Scoring rules live in <code>js/config.js</code>. Data stays on this device.</p>
