@@ -5,13 +5,19 @@
 // Stops drawing while scrolled out of view or while the app is in the background.
 // Tap a seat to see who is sitting there. Thoughts from the ticker pop up as speech bubbles.
 import { cabinScene } from './cabinsim.js';
+import { cabinMood } from './mood.js';
 import { esc } from './format.js';
 
 export const cabinMapHtml = (title) => `
   <div class="card cabin-map" data-cabinmap>
     <div class="cm-head">
-      <h2>Cabin <span class="pill">${esc(title)}</span></h2>
-      <button class="btn ghost cm-zoom" type="button" data-cm-zoom aria-pressed="false">Zoom</button>
+      <div class="cm-title"><h2>Cabin</h2><small>${esc(title)}</small></div>
+      <div class="cm-tools">
+        <div class="cm-mode" role="group" aria-label="Colour passengers by">
+          <button type="button" data-cm-colour="type" aria-pressed="true">Type</button><button type="button" data-cm-colour="mood" aria-pressed="false">Mood</button>
+        </div>
+        <button class="btn ghost cm-zoom" type="button" data-cm-zoom aria-pressed="false">Zoom</button>
+      </div>
     </div>
     <div class="cm-scroll"><div class="cm-stage">
       <canvas class="cm-canvas" role="img" aria-label="Top-down view of the cabin: passengers, crew and service"></canvas>
@@ -19,9 +25,21 @@ export const cabinMapHtml = (title) => `
     </div></div>
     <div class="cm-foot">
       <span class="cm-status" aria-live="polite"></span>
-      <span class="cm-legend" aria-hidden="true"><i class="t-business"></i>Business <i class="t-nervous"></i>Nervous <i class="t-family"></i>Family <i class="t-standard"></i>Other <i class="cm-crew"></i>Crew</span>
+      <span class="cm-legend cm-legend-type" aria-hidden="true"><i class="t-business"></i>Business <i class="t-nervous"></i>Nervous <i class="t-family"></i>Family <i class="t-standard"></i>Other <i class="cm-crew"></i>Crew</span>
+      <span class="cm-legend cm-legend-mood" aria-hidden="true"><i class="m-good"></i>Happy <i class="m-mid"></i>So-so <i class="m-bad"></i>Unhappy <i class="cm-crew"></i>Crew</span>
     </div>
   </div>`;
+
+/** '#rgb' / '#rrggbb' / 'rgb(…)' → [r, g, b]. */
+function rgbOf(css) {
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(css);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].replace(/./g, (x) => x + x) : hex[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  }
+  const m = /(\d+)\D+(\d+)\D+(\d+)/.exec(css);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [136, 136, 136];
+}
 
 const COLOR_VARS = ['fuselage', 'floor', 'wing', 'engine', 'seat', 'seat-j', 'galley', 'lav', 'busy', 'door', 'crew', 'trolley', 'tray', 'bridge', 'text', 'line', 'belt', 'bubble'];
 const TYPE_VARS = ['business', 'nervous', 'family', 'standard'];
@@ -29,9 +47,11 @@ const BUBBLE_MS = 6000;
 const MARGIN = 1; // units left and right of the aircraft
 
 /**
- * @param {{ getFlight: () => object|null, describeSeat: (seatId: string) => string }} source
+ * @param {{ getFlight: () => object|null, describeSeat: (seatId: string) => string,
+ *   getColour?: () => 'type'|'mood', setColour?: (mode: string) => void }} source
+ * Passengers are coloured by type, or by their current mood (red → amber → green).
  */
-export function createCabinMap({ getFlight, describeSeat }) {
+export function createCabinMap({ getFlight, describeSeat, getColour = () => 'type', setColour = () => {} }) {
   const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => !!reduce?.matches;
   let root = null;
@@ -64,8 +84,19 @@ export function createCabinMap({ getFlight, describeSeat }) {
     for (const k of COLOR_VARS) c[k] = cs.getPropertyValue(`--cm-${k}`).trim() || '#888';
     c.types = {};
     for (const t of TYPE_VARS) c.types[t] = cs.getPropertyValue(`--t-${t}`).trim() || '#888';
+    c.mood = ['bad', 'mid', 'good'].map((k) => rgbOf(cs.getPropertyValue(`--${k}`).trim()));
     c.font = cs.fontFamily;
     return c;
+  }
+
+  /** Mood → colour: red below 45, amber around 65, green from 85. */
+  function moodColour(m) {
+    const [bad, mid, good] = colors.mood;
+    const mix = (a, b, f) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * f)).join(',')})`;
+    if (m <= 45) return mix(bad, bad, 0);
+    if (m < 65) return mix(bad, mid, (m - 45) / 20);
+    if (m < 85) return mix(mid, good, (m - 65) / 20);
+    return mix(good, good, 0);
   }
 
   function measure(L) {
@@ -243,7 +274,7 @@ export function createCabinMap({ getFlight, describeSeat }) {
   }
 
   // ------------------------------------------------------------ frame
-  function draw(scene, ts) {
+  function draw(scene, ts, moods = null) {
     const L = scene.layout;
     if (!colors || ts - colorsAt > 2000) {
       const next = readColors();
@@ -290,11 +321,12 @@ export function createCabinMap({ getFlight, describeSeat }) {
 
     // Seated passengers fill their seat; trays sit in front of them.
     const seats = L.seats;
+    const fill = (p, i) => (moods ? moodColour(moods[i]) : colors.types[p.type] || colors.types.standard);
     scene.pax.forEach((p, i) => {
       if (!p.seated) return;
       const s = seats[p.seat];
       const sw = s.w * (s.cls === 'J' ? 0.66 : 0.78);
-      c.fillStyle = colors.types[p.type] || colors.types.standard;
+      c.fillStyle = fill(p, i);
       roundRect(c, X(s.x - s.len * 0.42), Y(s.y - sw / 2), U(s.len * 0.84), U(sw), U(0.15));
       c.fill();
       if (scene.trays[i]) {
@@ -315,16 +347,16 @@ export function createCabinMap({ getFlight, describeSeat }) {
 
     // People on the move.
     const r = Math.max(2.2, U(0.3));
-    for (const p of scene.pax) {
-      if (p.seated || p.hidden) continue;
+    scene.pax.forEach((p, i) => {
+      if (p.seated || p.hidden) return;
       c.beginPath();
       c.arc(X(p.x), Y(p.y), r, 0, Math.PI * 2);
-      c.fillStyle = colors.types[p.type] || colors.types.standard;
+      c.fillStyle = fill(p, i);
       c.fill();
       c.lineWidth = Math.max(1, r * 0.35);
       c.strokeStyle = colors.fuselage;
       c.stroke();
-    }
+    });
     for (const m of scene.crew) {
       c.fillStyle = colors.crew;
       if (m.seated) {
@@ -403,9 +435,10 @@ export function createCabinMap({ getFlight, describeSeat }) {
     const interval = reduced() ? 1000 : lastScene?.shake ? 50 : active ? 66 : 500;
     if (!lastDraw || ts - lastDraw >= interval) {
       lastDraw = ts;
-      const scene = cabinScene(flight, Date.now());
+      const now = Date.now();
+      const scene = cabinScene(flight, now);
       lastScene = scene;
-      draw(scene, ts);
+      draw(scene, ts, getColour() === 'mood' ? cabinMood(flight, now)?.pax ?? null : null);
       if (statusEl.textContent !== scene.status) statusEl.textContent = scene.status;
     }
     raf = requestAnimationFrame(frame);
@@ -456,8 +489,15 @@ export function createCabinMap({ getFlight, describeSeat }) {
     zoomBtn.textContent = zoom ? 'Fit' : 'Zoom';
     root.classList.toggle('zoomed', zoom);
     geom = null;
+    if (lastScene) resize(lastScene.layout); // size the stage now, not on the next frame
     lastDraw = 0;
     run();
+  }
+
+  function applyColourMode() {
+    const mode = getColour() === 'mood' ? 'mood' : 'type';
+    root.classList.toggle('cm-by-mood', mode === 'mood');
+    for (const b of root.querySelectorAll('[data-cm-colour]')) b.setAttribute('aria-pressed', String(b.dataset.cmColour === mode));
   }
 
   function attach(el) {
@@ -474,6 +514,15 @@ export function createCabinMap({ getFlight, describeSeat }) {
     zoomBtn.textContent = zoom ? 'Fit' : 'Zoom';
     zoomBtn.addEventListener('click', toggleZoom);
     canvas.addEventListener('click', showTip);
+    for (const b of el.querySelectorAll('[data-cm-colour]')) {
+      b.addEventListener('click', () => {
+        setColour(b.dataset.cmColour);
+        applyColourMode();
+        lastDraw = 0;
+        run();
+      });
+    }
+    applyColourMode();
     geom = null;
     colors = null;
     layerKey = '';

@@ -15,7 +15,7 @@ const RECENT_CAST_MAX = 60;
 
 // v2: announcements are spoken aloud by default (v1 shipped with speech off).
 export const SETTINGS_VERSION = 2;
-export const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, theme: 'system', speak: true, voice: '', vibrate: true, wakeLock: true, tickerSpeed: 'slow' };
+export const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, theme: 'system', speak: true, voice: '', vibrate: true, wakeLock: true, tickerSpeed: 'slow', mapColour: 'type' };
 
 function memoryStorage() {
   const m = new Map();
@@ -161,5 +161,6 @@ export function logEntryFromFlight(state, report, now = Date.now()) {
     writeUps: report.writeUps,
     comments: report.comments,
     incidents: state.incidents.map(({ key, category, points, label, detail }) => ({ key, category, points, label, detail })),
+    mood: report.mood ?? null,
   };
 }

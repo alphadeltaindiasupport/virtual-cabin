@@ -22,7 +22,7 @@ export const TICKER_HTML = `
     <div class="ticker-view"><div class="ticker-track"></div></div>
   </div>`;
 
-const itemHtml = (t) => `<span class="tk-item ${t.mood} t-${t.type}" data-seat="${esc(t.seat)}"><span class="tk-who">${THOUGHT_ICONS[t.type] || ''} ${esc(t.seat)}${t.name ? ` <span class="tk-name">${esc(t.name)}</span>` : ''}</span><span class="tk-q">“${esc(t.text)}”</span></span>`;
+const itemHtml = (t) => `<span class="tk-item ${t.mood} t-${t.type}" data-seat="${esc(t.seat)}"><span class="tk-who">${THOUGHT_ICONS[t.type] || ''} ${esc(t.seat)}${t.name ? ` <span class="tk-name">${esc(t.name)}</span>` : ''}${t.face ? ` <span class="tk-face" title="Their mood right now">${t.face}</span>` : ''}</span><span class="tk-q">“${esc(t.text)}”</span></span>`;
 
 /**
  * @param {{ getItems: (salt: number) => object[], getKey: () => string, getSpeed?: () => string, onShow?: (seat: string) => void }} source

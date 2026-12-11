@@ -4,12 +4,13 @@
 import { CONFIG, PHASES, PHASE_LABELS } from './config.js';
 import * as E from './engine.js';
 import { SERVICE_ITEMS, ROUND_LABELS } from './service.js';
-import { categoryScores, satisfactionByType, overallScore } from './scoring.js';
+import { categoryScores, satisfactionByType, overallScore, gradeFor } from './scoring.js';
 import { esc, fmtZ, fmtAt, fmtDuration, fmtDelayMin, fmtFl, fmtDate, titleCase } from './format.js';
 import { TICKER_HTML, TICKER_SPEEDS } from './ticker.js';
 import { altitudeCrossings } from './profile.js';
 import { seatingPlan } from './seating.js';
 import { cabinMapHtml } from './cabinmap.js';
+import { cabinMood } from './mood.js';
 
 const sec = (key, html, slot = 'top', cls = '') => ({ key, html, slot, cls });
 const live = (kind, at, extra = '') => `<span data-live="${kind}"${at !== undefined ? ` data-at="${at}"` : ''}${extra}></span>`;
@@ -203,9 +204,37 @@ const PHASE_HELP = {
   DEBOARDING: 'Passengers are leaving. Finish the flight to see their verdict.',
 };
 
-export function liveMood(flight) {
+/** The score the flight is heading for, if it ended like this. */
+export function projectedScore(flight) {
   const cats = categoryScores(flight);
   return overallScore(satisfactionByType(cats, flight.pax));
+}
+
+const MOOD_CLASS = { good: 'good', mid: 'mid', bad: 'bad' };
+const trendArrow = (m) => (!m || Math.abs(m.trend) < 1.5 ? '' : m.trend > 0 ? '↑' : '↓');
+
+/** Cabin mood right now: per passenger type, and what is moving it. */
+function moodCard(f, m) {
+  if (!m) return '';
+  const projected = projectedScore(f);
+  const types = Object.entries(CONFIG.passengers.types).filter(([t]) => (f.pax.mix[t] || 0) > 0 && m.byType[t] !== null);
+  const drivers = [...m.drivers.filter((d) => d.value < 0).slice(0, 3), ...m.drivers.filter((d) => d.value > 0).slice(0, 2)];
+  const trend = Math.abs(m.trend) >= 1.5 ? `<small>${m.trend > 0 ? '↑ up' : '↓ down'} ${Math.abs(Math.round(m.trend))} in ${CONFIG.mood.trendMin} min</small>` : '<small>steady</small>';
+  return `
+    <div class="card mood-now">
+      <div class="mood-head">
+        <h2>Cabin mood</h2>
+        <div class="mood-big ${MOOD_CLASS[m.tone]}"><span aria-hidden="true">${m.face}</span> <b>${m.value}</b>${trend}</div>
+      </div>
+      <div class="mix">
+        ${types.map(([t, c]) => {
+    const v = Math.round(m.byType[t]);
+    return `<div class="mix-row"><span class="mix-label">${esc(c.label)} <small>×${f.pax.mix[t]}</small></span><span class="bar"><i class="${MOOD_CLASS[v >= 75 ? 'good' : v >= 58 ? 'mid' : 'bad']}" style="width:${v}%"></i></span><span class="mix-n">${v}</span></div>`;
+  }).join('')}
+      </div>
+      ${drivers.length ? `<ul class="mood-drivers">${drivers.map((d) => `<li class="${d.value < 0 ? 'neg' : 'pos'}"><span>${esc(d.label)}</span><b>${d.value > 0 ? '+' : '−'}${Math.max(1, Math.round(Math.abs(d.value)))}</b></li>`).join('')}</ul>` : '<p class="hint">Nothing in particular — a calm cabin.</p>'}
+      <p class="hint">Projected score <b>${projected}</b> · ${esc(gradeFor(projected))}</p>
+    </div>`;
 }
 
 export function cabinView(ctx) {
@@ -213,13 +242,13 @@ export function cabinView(ctx) {
   const now = ctx.now;
   const o = f.ofp;
   const out = [];
-  const mood = liveMood(f);
+  const mood = cabinMood(f, now);
 
   out.push(sec('top', `
     <header class="topbar">
       <div class="tb-flight"><b>${esc(o.callsign || '')}</b><span>${esc(o.origin.icao)} → ${esc(o.destination.icao)}</span></div>
       <div class="tb-clock">${live('clock')}<small>${live('clock-local')} local</small></div>
-      <div class="tb-mood ${scoreClass(mood)}" title="Live passenger satisfaction"><small>Mood</small><b>${mood}</b></div>
+      <div class="tb-mood ${mood ? MOOD_CLASS[mood.tone] : ''}" title="Cabin mood right now, 0–100 (content ≈ 80)"><small>Mood</small><b>${mood ? `${mood.value}<i class="tb-trend">${trendArrow(mood)}</i>` : '—'}</b></div>
     </header>`));
 
   const idx = PHASES.indexOf(f.phase);
@@ -293,6 +322,7 @@ export function cabinView(ctx) {
       </div>
     </div>`, 'a'));
 
+  out.push(sec('mood', moodCard(f, mood), 'b'));
   out.push(sec('service', serviceCard(f), 'b'));
   out.push(sec('route', routeCard(f, now), 'b'));
 
@@ -414,9 +444,27 @@ export function reportView(entry, { fresh = false } = {}) {
   out.push(sec('report-cats', `
     <div class="card">
       <h2>Breakdown</h2>
-      ${Object.entries(CONFIG.categories).map(([k, c]) => {
+      ${Object.entries(CONFIG.categories).filter(([k]) => k !== 'mood' || entry.mood).map(([k, c]) => {
     const s = entry.categories[k];
     const list = items(k);
+    if (k === 'mood') {
+      const m = entry.mood;
+      const types = Object.entries(m.byType || {}).filter(([, v]) => v !== null).map(([t, v]) => `${CONFIG.passengers.types[t]?.label.split(' ')[0] ?? t} ${v}`).join(' · ');
+      return `
+          <details class="cat">
+            <summary>
+              <span class="cat-label">${c.label}</span>
+              <span class="bar"><i class="${scoreClass(s)}" style="width:${s ?? 0}%"></i></span>
+              <span class="cat-score">${s ?? '—'}</span>
+            </summary>
+            <ul class="items">
+              <li><span>Average mood</span><span>${m.avg}</span></li>
+              <li class="${m.low.value < 58 ? 'neg' : ''}"><span>Lowest moment <small>${fmtZ(m.low.at)}${m.low.reason ? ` · ${esc(m.low.reason)}` : ''}</small></span><span>${m.low.value}</span></li>
+              <li class="${m.end >= 75 ? 'pos' : m.end < 58 ? 'neg' : ''}"><span>At the end of the flight</span><span>${m.end}</span></li>
+              ${types ? `<li><span><small>By passenger type: ${esc(types)}</small></span><span></span></li>` : ''}
+            </ul>
+          </details>`;
+    }
     return `
           <details class="cat">
             <summary>
@@ -432,6 +480,8 @@ export function reportView(entry, { fresh = false } = {}) {
           </details>`;
   }).join('')}
     </div>`));
+
+  if (entry.mood?.series?.length > 1) out.push(sec('report-mood', moodChartCard(entry)));
 
   out.push(sec('report-pax', `
     <div class="card">
@@ -472,6 +522,55 @@ export function reportView(entry, { fresh = false } = {}) {
     ? `<div class="sticky-actions"><button class="btn primary big" type="button" data-action="nav" data-view="setup">Plan the next flight</button><button class="btn ghost" type="button" data-action="nav" data-view="logbook">${ICONS.book} Logbook</button></div>`
     : `<div class="sticky-actions"><button class="btn big" type="button" data-action="nav" data-view="logbook">Back to logbook</button><button class="btn ghost danger" type="button" data-action="delete-entry" data-id="${esc(entry.id)}">Delete entry</button></div>`));
   return out;
+}
+
+/** Cabin mood through the flight: one line (the cabin average) with take-off and landing marked. */
+function moodChartCard(entry) {
+  const m = entry.mood;
+  const vals = m.series;
+  const step = m.stepMin * 60_000;
+  const times = vals.map((_, i) => (i === vals.length - 1 && m.endAt ? m.endAt : m.start + i * step));
+  const W = 320;
+  const H = 150;
+  const pad = { l: 26, r: 12, t: 14, b: 24 };
+  const t0 = times[0];
+  const t1 = Math.max(times.at(-1), t0 + 1);
+  const x = (t) => pad.l + ((t - t0) / (t1 - t0)) * (W - pad.l - pad.r);
+  const y = (v) => pad.t + (1 - v / 100) * (H - pad.t - pad.b);
+  const pts = vals.map((v, i) => `${x(times[i]).toFixed(1)},${y(v).toFixed(1)}`);
+  const line = `M${pts.join('L')}`;
+  const area = `${line}L${x(t1).toFixed(1)},${y(0)}L${x(t0).toFixed(1)},${y(0)}Z`;
+  const lo = vals.indexOf(Math.min(...vals));
+  const grid = [25, 50, 75, 100].map((v) => `<line class="mc-grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="mc-axis" x="${pad.l - 6}" y="${y(v) + 3}" text-anchor="end">${v}</text>`).join('');
+  const marks = [['Take-off', entry.actual.off], ['Landing', entry.actual.on]]
+    .filter(([, t]) => t && t > t0 && t < t1)
+    .map(([label, t]) => `<line class="mc-mark" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${pad.t}" y2="${y(0)}"/><text class="mc-axis" x="${x(t).toFixed(1)}" y="${H - 8}" text-anchor="middle">${label}</text>`)
+    .join('');
+  const loX = x(times[lo]);
+  const loLabel = `<text class="mc-label" x="${Math.min(W - pad.r - 2, Math.max(pad.l + 2, loX)).toFixed(1)}" y="${(y(vals[lo]) + 16).toFixed(1)}" text-anchor="${loX < pad.l + 30 ? 'start' : loX > W - pad.r - 30 ? 'end' : 'middle'}">low ${vals[lo]}</text>`;
+  const endLabel = `<text class="mc-label" x="${(x(t1) - 6).toFixed(1)}" y="${(y(vals.at(-1)) - 8).toFixed(1)}" text-anchor="end">${vals.at(-1)}</text>`;
+  const rows = vals.map((v, i) => ({ t: times[i], v })).filter((r, i) => i % 6 === 0 || i === vals.length - 1);
+  return `
+    <div class="card mood-card">
+      <h2>Cabin mood through the flight</h2>
+      <div class="mood-chart" data-series="${vals.join(',')}" data-times="${times.join(',')}" data-xy="${pts.join(' ')}" data-w="${W}">
+        <svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="Average cabin mood from boarding to the end of the flight: started at ${vals[0]}, lowest ${vals[lo]} at ${fmtZ(times[lo])}, ended at ${vals.at(-1)} out of 100. Use the arrow keys to read values.">
+          ${grid}${marks}
+          <path class="mc-area" d="${area}"/>
+          <path class="mc-line" d="${line}"/>
+          <circle class="mc-dot" cx="${loX.toFixed(1)}" cy="${y(vals[lo]).toFixed(1)}" r="4"/>
+          <circle class="mc-dot" cx="${x(t1).toFixed(1)}" cy="${y(vals.at(-1)).toFixed(1)}" r="4"/>
+          ${loLabel}${endLabel}
+          <line class="mc-cross" x1="0" x2="0" y1="${pad.t}" y2="${y(0)}" visibility="hidden"/>
+          <circle class="mc-dot mc-hover" r="4" cx="0" cy="0" visibility="hidden"/>
+        </svg>
+        <div class="mc-tip" hidden></div>
+      </div>
+      <p class="hint">Average mood of everyone on board (content ≈ 80). ${m.low.reason ? `Lowest at ${fmtZ(m.low.at)}: ${esc(m.low.reason)}.` : ''}</p>
+      <details class="mc-table"><summary>Show as table</summary>
+        <table class="times"><thead><tr><th>Time</th><th>Mood</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${fmtZ(r.t)}</td><td>${r.v}</td></tr>`).join('')}</tbody></table>
+      </details>
+    </div>`;
 }
 
 // ------------------------------------------------------------------ logbook

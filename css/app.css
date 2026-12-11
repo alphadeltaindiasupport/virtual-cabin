@@ -540,7 +540,9 @@ details[open] > summary h2::after { transform: rotate(90deg); }
 .tk-name { font-weight: 700; }
 .cabin-map { padding-bottom: 12px; }
 .cm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cm-head h2 { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cm-title { min-width: 0; }
+.cm-title h2 { margin: 0; }
+.cm-title small { display: block; font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-zoom { min-height: 36px; padding: 0.3rem 0.8rem; font-size: 0.85rem; }
 .cm-scroll { overflow-x: auto; overflow-y: hidden; margin-top: 10px; overscroll-behavior-x: contain; scrollbar-width: thin; }
 .cm-stage { position: relative; margin: 0 auto; }
@@ -562,3 +564,53 @@ details[open] > summary h2::after { transform: rotate(90deg); }
 .cm-legend i.t-standard { background: var(--t-standard); }
 .cm-legend i.cm-crew { background: var(--cm-crew); border-radius: 50%; }
 .alt-hint { margin-top: 0.3rem; }
+
+/* report: cabin mood chart */
+.mood-chart { position: relative; margin-top: 10px; }
+.mood-chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.mood-chart svg:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.mc-grid, .mc-mark { stroke: var(--line); stroke-width: 1; }
+.mc-axis { fill: var(--muted); font-size: 9px; font-family: var(--font); }
+.mc-label { fill: var(--text); font-size: 10px; font-weight: 700; font-family: var(--font); }
+.mc-area { fill: var(--accent); opacity: 0.1; }
+.mc-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.mc-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+.mc-cross { stroke: var(--muted); stroke-width: 1; }
+.mc-tip {
+  position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; pointer-events: none;
+  padding: 4px 9px; border-radius: 8px; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums;
+  background: var(--surface-3); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.mc-table { margin-top: 6px; font-size: 0.86rem; }
+.mc-table summary { cursor: pointer; color: var(--muted); min-height: 32px; display: flex; align-items: center; }
+.mc-table table { max-width: 16rem; }
+
+/* cabin: live mood */
+.tb-trend { font-style: normal; font-size: 0.9rem; margin-left: 1px; }
+.mood-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.mood-head h2 { margin: 0; }
+.mood-big { display: flex; align-items: baseline; gap: 6px; font-size: 1.1rem; }
+.mood-big b { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.mood-big small { font-size: 0.78rem; color: var(--muted); }
+.mood-big.good b { color: var(--good); }
+.mood-big.mid b { color: var(--mid); }
+.mood-big.bad b { color: var(--bad); }
+.mood-drivers { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.9rem; }
+.mood-drivers li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; border-radius: 10px; background: var(--surface-2); border-left: 3px solid var(--line); }
+.mood-drivers li.neg { border-left-color: var(--bad); }
+.mood-drivers li.pos { border-left-color: var(--good); }
+.mood-drivers b { font-variant-numeric: tabular-nums; }
+.mood-drivers li.neg b { color: var(--bad); }
+.mood-drivers li.pos b { color: var(--good); }
+.cm-tools { display: flex; align-items: center; gap: 8px; }
+.cm-mode { display: flex; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 3px; }
+.cm-mode button { min-height: 30px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+.cm-mode button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.cm-mode button:focus-visible { outline: 3px solid var(--accent); }
+.cm-legend-mood { display: none; }
+.cabin-map.cm-by-mood .cm-legend-mood { display: flex; }
+.cabin-map.cm-by-mood .cm-legend-type { display: none; }
+.cm-legend i.m-good { background: var(--good); }
+.cm-legend i.m-mid { background: var(--mid); }
+.cm-legend i.m-bad { background: var(--bad); }
+@media (max-width: 380px) { .cm-head { flex-wrap: wrap; } }

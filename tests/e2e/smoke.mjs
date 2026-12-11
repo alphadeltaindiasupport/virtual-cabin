@@ -138,7 +138,7 @@ try {
   await expectTicker(page, /welcome|calm/i);
   // Top-down cabin: drawn from the A21N layout, passengers walking on while boarding.
   await page.waitForFunction(() => /Boarding/.test(document.querySelector('.cm-status')?.textContent || ''));
-  assert.match(await page.locator('.cabin-map h2').innerText(), /A321neo · 18\d seats/);
+  assert.match(await page.locator('.cabin-map .cm-title').innerText(), /A321neo · 18\d seats/);
   const inked = await page.locator('.cm-canvas').evaluate((c) => {
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
     let n = 0;
@@ -158,8 +158,15 @@ try {
   await page.waitForSelector('.cm-canvas');
   await page.locator('[data-cm-zoom]').click();
   assert.equal(await page.locator('[data-cm-zoom]').getAttribute('aria-pressed'), 'true');
-  assert.ok((await page.locator('.cm-stage').evaluate((el) => el.offsetWidth)) > 600, 'zoomed map is wider than the screen');
+  await page.waitForFunction(() => document.querySelector('.cm-stage')?.offsetWidth > 600); // zoomed map is wider than the screen
   await page.locator('[data-cm-zoom]').click();
+  // Live cabin mood: topbar number, mood card with per-type bars, map coloured by mood on demand.
+  assert.match(await page.locator('.tb-mood b').innerText(), /^\d{2}/);
+  assert.ok((await page.locator('.mood-now .mix-row').count()) >= 3, 'mood per passenger type');
+  assert.match(await page.locator('.mood-now').innerText(), /Projected score \d+/);
+  await page.locator('[data-cm-colour="mood"]').click();
+  assert.equal(await page.locator('[data-cm-colour="mood"]').getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.locator('.cm-legend-mood').isVisible(), 'mood legend');
   await shot(page, 'boarding');
 
   // --- Pushback, with an undo round-trip
@@ -223,6 +230,7 @@ try {
   await page.waitForSelector('.turb-alert');
   await expectTicker(page, /knuckles|Hold on tight|type a single word|bumps|seat in front/);
   await cmStatus(/Turbulence · everyone seated/);
+  await page.waitForFunction(() => /Turbulence/.test(document.querySelector('.mood-drivers')?.textContent || ''));
   await shot(page, 'cruise-turbulence');
   await ffTo(292);
   await serve('snack', 303);
@@ -267,6 +275,13 @@ try {
   assert.ok(score >= 90, `expected a near-perfect score, got ${score}`);
   assert.ok((await page.locator('.comment').count()) >= 2, 'passenger comments shown');
   assert.match(await page.locator('.sec-report-writeups').innerText(), /None/);
+  // Cabin mood through the flight: a scored category and a chart with a readout.
+  assert.match(await page.locator('.sec-report-cats').innerText(), /Cabin mood\s+\d+/);
+  const chart = page.locator('.mood-chart svg');
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  assert.match(await page.locator('.mc-tip').innerText(), /\d{2}:\d{2}Z · mood \d+/);
   await shot(page, 'report');
 
   // --- Logbook persists across reloads

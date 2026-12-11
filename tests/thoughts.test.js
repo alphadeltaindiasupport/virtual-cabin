@@ -115,7 +115,7 @@ test('service, a long-lit seatbelt sign, delays and hungry passengers all get re
   const d = boarded();
   advancePhase(d.st, d.tl.out + 25 * MIN); // pushback 25 min late, no apology
   const late = cabinThoughts(d.st, d.tl.out + 26 * MIN);
-  assert.ok(has(late, /\d+ minutes late and not a word/), texts(late).join(' | '));
+  assert.ok(has(late, /\d+ minutes late and not a word|\d+ minutes late\. An update/), texts(late).join(' | '));
   announce(d.st, 'delayApology', d.tl.out + 27 * MIN);
   const sorry = cabinThoughts(d.st, d.tl.out + 28 * MIN);
   assert.ok(has(sorry, /apologised|updated about the delay/), texts(sorry).join(' | '));

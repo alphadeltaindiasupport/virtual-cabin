@@ -1,6 +1,6 @@
 // Virtual Cabin service worker: precache the app shell so the cabin works offline mid-flight.
 // Bump VERSION whenever any cached file changes — clients then get an "update ready" prompt.
-const VERSION = 'vc-1.2.0';
+const VERSION = 'vc-1.3.0';
 const CACHE = `virtual-cabin-${VERSION}`;
 
 const ASSETS = [
@@ -21,6 +21,7 @@ const ASSETS = [
   'js/facts.js',
   'js/format.js',
   'js/metar.js',
+  'js/mood.js',
   'js/passengers.js',
   'js/profile.js',
   'js/rng.js',

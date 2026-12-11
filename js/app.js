@@ -11,6 +11,7 @@ import { cabinThoughts, thoughtsKey } from './thoughts.js';
 import { createTicker } from './ticker.js';
 import { createCabinMap } from './cabinmap.js';
 import { flightCast, seatStory } from './cast.js';
+import { cabinMood, passengerMood } from './mood.js';
 import * as V from './views.js';
 
 const store = createStore();
@@ -45,9 +46,22 @@ function nextThoughts(salt) {
   recentThoughts = [...recentThoughts, ...list.map((t) => t.text)].slice(-RECENT_THOUGHTS);
   return list;
 }
+/** Tap a seat on the map: who's there, why they're flying, and how they feel right now. */
+function describeSeat(seat) {
+  const f = ctx.flight;
+  if (!f) return '';
+  const pm = passengerMood(f, Date.now(), seat);
+  const why = pm?.drivers.find((d) => (pm.mood < 72 ? d.value < 0 : d.value > 0)) || pm?.drivers[0];
+  return `${seatStory(f, seat)}${pm ? ` · ${pm.face} ${Math.round(pm.mood)}${why ? ` — ${why.label.charAt(0).toLowerCase()}${why.label.slice(1)}` : ''}` : ''}`;
+}
 const cabinMap = createCabinMap({
   getFlight: () => ctx.flight,
-  describeSeat: (seat) => (ctx.flight ? seatStory(ctx.flight, seat) : ''),
+  describeSeat,
+  getColour: () => ctx.settings.mapColour,
+  setColour: (mode) => {
+    ctx.settings.mapColour = mode === 'mood' ? 'mood' : 'type';
+    store.saveSettings(ctx.settings);
+  },
 });
 const ticker = createTicker({
   getItems: nextThoughts,
@@ -546,6 +560,58 @@ document.addEventListener('change', (e) => {
   }
 });
 
+// Report mood chart: crosshair and readout that snap to the nearest sample (pointer or arrow keys).
+function moodPoint(box, i) {
+  const xy = box.dataset.xy.split(' ').map((p) => p.split(',').map(Number));
+  const vals = box.dataset.series.split(',');
+  const times = box.dataset.times.split(',').map(Number);
+  const k = Math.max(0, Math.min(xy.length - 1, i));
+  box.dataset.idx = String(k);
+  const svg = box.querySelector('svg');
+  const cross = svg.querySelector('.mc-cross');
+  const dot = svg.querySelector('.mc-hover');
+  cross.setAttribute('x1', xy[k][0]);
+  cross.setAttribute('x2', xy[k][0]);
+  dot.setAttribute('cx', xy[k][0]);
+  dot.setAttribute('cy', xy[k][1]);
+  cross.setAttribute('visibility', 'visible');
+  dot.setAttribute('visibility', 'visible');
+  const tip = box.querySelector('.mc-tip');
+  tip.textContent = `${fmtZ(times[k])} · mood ${vals[k]}`;
+  tip.hidden = false;
+  const scale = svg.getBoundingClientRect().width / Number(box.dataset.w);
+  tip.style.left = `${Math.max(48, Math.min(svg.clientWidth - 48, xy[k][0] * scale))}px`;
+}
+function moodPointHide(box) {
+  box.querySelector('.mc-tip').hidden = true;
+  for (const el of box.querySelectorAll('.mc-cross, .mc-hover')) el.setAttribute('visibility', 'hidden');
+}
+document.addEventListener('pointermove', (e) => {
+  const box = e.target.closest?.('.mood-chart');
+  for (const other of document.querySelectorAll('.mood-chart')) if (other !== box && !other.querySelector('.mc-tip').hidden && document.activeElement !== other.querySelector('svg')) moodPointHide(other);
+  if (!box) return;
+  const svg = box.querySelector('svg');
+  const r = svg.getBoundingClientRect();
+  const ux = ((e.clientX - r.left) / r.width) * Number(box.dataset.w);
+  const xy = box.dataset.xy.split(' ').map((p) => Number(p.split(',')[0]));
+  let best = 0;
+  xy.forEach((x, i) => {
+    if (Math.abs(x - ux) < Math.abs(xy[best] - ux)) best = i;
+  });
+  moodPoint(box, best);
+});
+document.addEventListener('keydown', (e) => {
+  const box = e.target.closest?.('.mood-chart');
+  if (!box || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault();
+  const i = box.dataset.idx === undefined ? box.dataset.xy.split(' ').length - 1 : Number(box.dataset.idx);
+  moodPoint(box, i + (e.key === 'ArrowRight' ? 1 : -1));
+});
+document.addEventListener('focusout', (e) => {
+  const box = e.target.closest?.('.mood-chart');
+  if (box) moodPointHide(box);
+});
+
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('[data-form="fetch"]');
   if (!form) return;
@@ -555,6 +621,22 @@ document.addEventListener('submit', (e) => {
 
 // ------------------------------------------------------------------ clock
 
+// Tell the crew when the cabin's mood turns (after it has held for a minute), and why.
+const MOOD_RANK = { bad: 0, mid: 1, good: 2 };
+let moodWatch = { id: null, tone: null, since: 0, told: null, toldAt: 0 };
+function checkMood(f, now) {
+  const m = cabinMood(f, now);
+  if (!m) return;
+  if (moodWatch.id !== f.id) moodWatch = { id: f.id, tone: m.tone, since: now, told: m.tone, toldAt: 0 };
+  if (m.tone !== moodWatch.tone) moodWatch = { ...moodWatch, tone: m.tone, since: now };
+  if (moodWatch.tone === moodWatch.told || now - moodWatch.since < 60_000 || now - moodWatch.toldAt < 5 * 60_000) return;
+  const worse = MOOD_RANK[m.tone] < MOOD_RANK[moodWatch.told];
+  const why = m.drivers.find((d) => (worse ? d.value < 0 : d.value > 0));
+  toast(`${m.face} Cabin mood ${worse ? 'dropping' : 'improving'} (${m.value})${why ? ` — ${why.label.charAt(0).toLowerCase()}${why.label.slice(1)}` : ''}`, { type: worse ? 'warn' : 'good', ttl: 6000 });
+  if (worse) vibrate(80);
+  moodWatch = { ...moodWatch, told: m.tone, toldAt: now };
+}
+
 function tick() {
   const now = Date.now();
   const f = ctx.flight;
@@ -562,6 +644,7 @@ function tick() {
     const events = E.catchUp(f, now);
     if (events.length) handleEvents(events);
     checkDue(now);
+    checkMood(f, now);
     if (events.length || now - lastSave > 10_000) save();
   }
   speaker.sync();

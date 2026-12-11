@@ -3,7 +3,9 @@
 // route — plus lines about this flight's facts (facts.js: destination country and greeting, weather,
 // local time, aircraft, oceans crossed, how full the cabin is) and reactions to what is actually
 // happening (turbulence, seatbelt sign, service, delays, announcements, the landing, the mood).
-// Pure and seeded, so it can be tested.
+// Who speaks follows their own mood (mood.js): complaints come from the unhappiest passengers, praise
+// from the happiest, and passengers also voice whatever is moving their mood most — hunger, a stiff
+// back, the delay, the turbulence, a lovely meal. Pure and seeded, so it can be tested.
 import { CONFIG } from './config.js';
 import { makeRng, hashString } from './rng.js';
 import { timeline, autoBeltWanted, turbulenceOutlook, beltAltitudeTimes, MIN } from './engine.js';
@@ -11,6 +13,8 @@ import { categoryScores, satisfactionByType, overallScore } from './scoring.js';
 import { seatingPlan, seatFor } from './seating.js';
 import { flightCast, purposeById } from './cast.js';
 import { liveFacts } from './facts.js';
+import { fmtDuration } from './format.js';
+import { cabinMood, passengerMood, moodFace } from './mood.js';
 
 /** Phase → line key. LANDING splits at touchdown. */
 export function phaseKey(state) {
@@ -171,13 +175,40 @@ const REACTIONS = [
   { w: 10, type: 'nervous', mood: 'neg', when: (c) => c.landing === 'hard', text: ['That landing rattled my teeth. Is the plane okay?!'] },
   { w: 9, type: 'family', mood: 'neg', when: (c) => c.landing === 'hard', text: ['The baby woke up screaming at that landing.'] },
   // how the flight is going overall
-  { w: 4, type: 'standard', mood: 'pos', when: (c) => c.mood >= 90 && c.phase !== 'BOARDING', text: ['Honestly, a really pleasant flight so far.', 'Top crew on this one.'] },
-  { w: 5, type: 'standard', mood: 'neg', when: (c) => c.mood < 55, text: ['This crew could really do better.'] },
+  { w: 4, type: 'standard', mood: 'pos', when: (c) => c.mood >= 86 && c.phase !== 'BOARDING', text: ['Honestly, a really pleasant flight so far.', 'Top crew on this one.'] },
+  { w: 5, type: 'standard', mood: 'neg', when: (c) => c.mood < 58, text: ['This crew could really do better.'] },
   { w: 5, type: 'family', mood: 'neg', when: (c) => c.cat('service') < 60, text: ['Service has been patchy today.'] },
   { w: 5, type: 'nervous', mood: 'neg', when: (c) => c.cat('comfort') < 60, text: ['This flight has been rough on my nerves.'] },
   { w: 5, type: 'business', mood: 'pos', when: (c) => c.phase === 'DEBOARDING' && Math.abs(c.arrDelay) <= CONFIG.delay.graceMin, text: ['Right on time — I\'ll make my meeting.'] },
   { w: 5, type: 'business', mood: 'neg', when: (c) => c.phase === 'DEBOARDING' && c.arrDelay > 15, text: ['Late again. Rebooking my meeting.'] },
 ];
+
+// What passengers say about whatever is moving their own mood most. `neg` when they're unhappy and
+// it's their biggest gripe, `pos` when they're happy and it's their biggest joy. A type-specific list
+// replaces `any` for that type.
+const MOOD_LINES = {
+  hunger: { neg: { any: ['Nothing to eat in {seat} for {fedAgo}. My stomach is louder than the engines.', '{fedAgo} without a bite. I\'d trade {seat} for a sandwich.', 'Row {row} is starving back here. Anything coming?', 'Seat {seat}, {fedAgo} since anything to eat. Just saying.'], family: ['{fedAgo} since the kids in row {row} last ate. Is any food coming?', 'Row {row}: out of emergency snacks, out of patience.'], business: ['{fedAgo} without so much as a pretzel in {seat}. Skipped lunch for this, too.', 'Row {row}, running on airport coffee from {fedAgo} ago.'] } },
+  served: { pos: { any: ['That really hit the spot.', 'Fed and watered in row {row}. Feeling human again.', 'Good food, good mood. Thanks, crew.'], family: ['Full tummies, happy kids, happy parents in row {row}.'], business: ['Decent coffee and a quiet tray table. Productive.'] } },
+  trays: { neg: { any: ['Been sitting with my empty cup for {trayAgo} now…', 'Could someone take this tray? I can\'t move in {seat}.'], family: ['Juice boxes and crumbs everywhere in row {row}. Anyone collecting?'] } },
+  restless: { neg: { any: ['Smooth as glass and still strapped into {seat}. My legs have gone numb.', 'I really need the loo, but the sign is still on.', 'Row {row} would like to stand up now, please.'], family: ['Two toddlers, one seatbelt sign, zero turbulence. Help.'], business: ['Can\'t even get my laptop down from the bin with the sign on.'] } },
+  calm: { pos: { any: ['Sign\'s on. I feel safer buckled in.', 'Belt on, sign on — that\'s how I like it.'] } },
+  cramped: { neg: { any: ['My knees are filing a formal complaint from {seat}.', '{elapsed} in {seat}. I can\'t feel my legs.', 'Need to stand up and stretch before row {row} seizes up.'] } },
+  delay: {
+    neg: { any: ['{d} minutes late and counting. My patience is going.', 'This delay is eating my whole evening.'], business: ['{d} minutes late. That meeting isn\'t happening.', 'Every minute of this delay is costing me.'] },
+    pos: { any: ['Early! I\'ll take that.'] },
+  },
+  announce: { pos: { any: ['Nice to be kept in the loop.', 'The crew sound like they\'ve got everything under control.'] }, neg: { any: ['Nobody\'s said a word to us since we boarded.'] } },
+  landing: { pos: { any: ['Still smiling about that landing.'] }, neg: { any: ['Still shaking after that landing.'], family: ['The baby\'s still crying after that landing.'] } },
+  arrival: { pos: { any: ['Nearly in {dest} — I can\'t wait.', 'Almost there. {left} to go.'], family: ['"Are we there yet?" Finally, almost yes.'] } },
+  weather: { pos: { any: ['Sunshine waiting in {dest}!'] }, neg: { any: ['Grim weather out there. Not helping my mood.'] } },
+  heat: { neg: { any: ['It\'s boiling in here. When does the air-con kick in?', 'So stuffy at the gate. I\'m melting.'] } },
+  tired: { neg: { any: ['So tired. Wake {seat} up in {dest}.', 'Night flights and I do not get along. {left} to go.'], family: ['The kids in row {row} are overtired and so am I.'] } },
+  coffee: { neg: { any: ['Too early for anything without coffee.', 'Need a coffee before I can be a person.'], business: ['No coffee yet. Emails will have to wait.'] } },
+  incident: { neg: { any: ['I\'m still rattled by what happened earlier.', 'After that, I won\'t relax for the rest of the flight.'] } },
+  memory: { pos: { any: ['Honestly, this crew has been great all flight.', 'They\'ve really looked after us today.'] }, neg: { any: ['After everything today, I just want to get off.', 'This flight has tested my patience.'] } },
+  fear: { neg: { any: ['Deep breaths. Planes are safe. Planes are safe.', 'Palms sweating already.'], nervous: ['Deep breaths. Planes are safe. Planes are safe.', 'Counting the minutes until we\'re up and level.', 'I always hate this part.'] } },
+  turbulence: { neg: { any: ['Every bump makes my heart jump.', 'I hate this. I really hate this.'], business: ['Can\'t read a word in this.'] } },
+};
 
 function context(state, now) {
   const a = state.actual;
@@ -240,7 +271,7 @@ function context(state, now) {
     recent: (key, min) => state.incidents.some((i) => i.key === key && now - i.at <= min * MIN),
     landed: !!state.landing,
     landing: state.landing?.rating && state.landing.rating !== 'skip' ? state.landing.rating : null,
-    mood: overallScore(satisfactionByType(cats, state.pax)),
+    mood: cabinMood(state, now)?.avg ?? overallScore(satisfactionByType(cats, state.pax)),
     cat: (k) => cats[k]?.score ?? 100,
     vars: { ...f, trolleyRow: trolleyRow !== null ? String(trolleyRow) : null },
   };
@@ -286,14 +317,45 @@ export function cabinThoughts(state, now, { count = 6, salt = 0, avoid = null } 
   const spoke = new Set();
   const out = [];
   const recent = avoid instanceof Set ? avoid : new Set(avoid || []);
+  const cm = cabinMood(state, now);
+  const moodOf = (seat) => {
+    const k = plan.bySeat.get(seat);
+    return cm && k !== undefined ? cm.pax[k] : CONFIG.mood.base;
+  };
 
-  const speakerFor = (type) => {
+  /** Someone of `type` to say a line; complaints go to the unhappiest, praise to the happiest. */
+  const speakerFor = (type, tone = 'neu') => {
     const ofType = type === 'any' ? cast : cast.filter((m) => m.type === type);
     const fresh = ofType.filter((m) => !spoke.has(m.id));
-    const pool = fresh.length ? fresh : ofType;
-    if (pool.length) return pool[Math.floor(rng() * pool.length)];
+    let pool = fresh.length ? fresh : ofType;
+    if (pool.length && tone !== 'neu' && pool.length > 2) {
+      const sorted = [...pool].sort((x, y) => moodOf(x.seat) - moodOf(y.seat));
+      const third = Math.max(1, Math.ceil(sorted.length / 3));
+      pool = tone === 'neg' ? sorted.slice(0, third) : sorted.slice(-third);
+    }
+    const choice = pool.length ? pool[Math.floor(rng() * pool.length)] : null;
+    // A complaint from someone happier than most of their kind (or praise from someone glummer)
+    // rings false: hand it to an unhappy (or happy) passenger of that type instead.
+    if (choice && tone !== 'neu' && cm && type !== 'any') {
+      const typical = cm.byType[type];
+      const wrong = typical !== null && (tone === 'neg' ? moodOf(choice.seat) > typical : moodOf(choice.seat) < typical);
+      if (wrong) {
+        const others = plan.occ.filter((o) => o.type === type && !spoke.has(o.id)).sort((x, y) => moodOf(x.id) - moodOf(y.id));
+        const quarter = Math.max(1, Math.ceil(others.length / 4));
+        const end = tone === 'neg' ? others.slice(0, quarter) : others.slice(-quarter);
+        const o = end[Math.floor(rng() * end.length)];
+        if (o) return { id: o.id, seat: o.id, row: parseInt(o.id, 10), name: null, type };
+      }
+    }
+    if (choice) return choice;
     const t = type === 'any' ? present[Math.floor(rng() * present.length)] : type;
-    const id = seatFor(plan, t, rng);
+    let id = seatFor(plan, t, rng);
+    if (tone !== 'neu') {
+      for (let i = 0; i < 8; i++) {
+        const alt = seatFor(plan, t, rng);
+        if (tone === 'neg' ? moodOf(alt) < moodOf(id) : moodOf(alt) > moodOf(id)) id = alt;
+      }
+    }
     return { id, seat: id, row: parseInt(id, 10), name: null, type: t };
   };
   const otherSeat = (speaker) => {
@@ -303,10 +365,11 @@ export function cabinThoughts(state, now, { count = 6, salt = 0, avoid = null } 
     }
     return null;
   };
-  const tryAdd = (speaker, mood, raw) => {
+  const tryAdd = (speaker, mood, raw, own = null) => {
     if (out.length >= count || !speaker) return false;
     const vars = {
       ...c.vars,
+      ...own,
       seat: speaker.seat,
       row: String(speaker.row ?? ''),
       other: otherSeat(speaker),
@@ -317,7 +380,7 @@ export function cabinThoughts(state, now, { count = 6, salt = 0, avoid = null } 
     if (!text || seen.has(text)) return false;
     seen.add(text);
     spoke.add(speaker.id);
-    out.push({ type: speaker.type, seat: speaker.seat, name: speaker.name || null, mood, text });
+    out.push({ type: speaker.type, seat: speaker.seat, name: speaker.name || null, mood, text, face: cm ? moodFace(moodOf(speaker.seat)) : null });
     return true;
   };
 
@@ -332,7 +395,7 @@ export function cabinThoughts(state, now, { count = 6, salt = 0, avoid = null } 
     if (r.w < 8 && r.text.every((v) => recent.has(v) || [...recent].some((x) => x && fill(v, c.vars) === x))) continue;
     const variants = shuffle([...r.text], rng).sort((x, y) => recent.has(x) - recent.has(y));
     for (const v of variants) {
-      if (tryAdd(speakerFor(r.type), r.mood, v)) {
+      if (tryAdd(speakerFor(r.type, r.mood), r.mood, v)) {
         nReact++;
         break;
       }
@@ -356,15 +419,38 @@ export function cabinThoughts(state, now, { count = 6, salt = 0, avoid = null } 
     if (!l.k.includes(key) || (l.calm && c.turb) || (l.type !== 'any' && !present.includes(l.type))) continue;
     for (const text of l.text) life.push({ speaker: () => speakerFor(l.type), text });
   }
-  const rank = (list) => list.map((x) => ({ ...x, score: rng() - (recent.has(x.text) ? 2 : 0) })).sort((a, b) => b.score - a.score);
-  const queues = { story: rank(stories), fact: rank(facts), life: rank(life) };
-  const turns = ['story', 'fact', 'story', 'life', 'fact', 'story', 'fact', 'life'];
+  // Passengers voicing whatever moves their own mood most (cast first, then whoever feels strongest).
+  const moods = [];
+  if (cm) {
+    const seats = new Set(cast.map((m) => m.seat));
+    const extremes = plan.occ.map((o, k) => ({ id: o.id, m: cm.pax[k] })).sort((x, y) => x.m - y.m);
+    for (const e of [...extremes.slice(0, 4), ...extremes.slice(-3)]) seats.add(e.id);
+    for (const seat of seats) {
+      const pm = passengerMood(state, now, seat);
+      if (!pm) continue;
+      const tone = pm.mood < 70 ? 'neg' : pm.mood >= 80 ? 'pos' : null;
+      if (!tone) continue;
+      const d = pm.drivers.find((x) => (tone === 'neg' ? x.value <= -2 : x.value >= 2));
+      const lines = d && MOOD_LINES[d.key]?.[tone];
+      if (!lines) continue;
+      const member = cast.find((m) => m.seat === seat);
+      const who = member || { id: seat, seat, row: parseInt(seat, 10), name: null, type: pm.type };
+      const ago = (at) => fmtDuration(Math.max(MIN, now - at));
+      const own = { fedAgo: ago(pm.lastServed ?? state.actual.boarding), trayAgo: pm.lastServed ? ago(pm.lastServed) : null };
+      for (const text of lines[pm.type] || lines.any) moods.push({ speaker: () => who, text, tone, weight: Math.abs(d.value), own, member: !!member });
+    }
+  }
+  const rank = (list) => list.map((x) => ({ ...x, score: rng() + (x.weight ? Math.min(1, x.weight / 10) + (x.member ? 0.5 : 0) : 0) - (recent.has(x.text) ? 2 : 0) })).sort((a, b) => b.score - a.score);
+  const queues = { story: rank(stories), fact: rank(facts), life: rank(life), mood: rank(moods) };
+  const turns = ['mood', 'story', 'fact', 'story', 'mood', 'life', 'fact', 'story', 'fact', 'life'];
   for (let i = 0, idle = 0; out.length < count && idle < turns.length; i++) {
     const q = queues[turns[i % turns.length]];
     let added = false;
     while (q.length && !added) {
       const x = q.shift();
-      added = tryAdd(x.speaker(), 'neu', x.text);
+      const who = x.speaker();
+      if (x.own && spoke.has(who.id)) continue; // one personal gripe or joy per passenger per batch
+      added = tryAdd(who, x.tone || 'neu', x.text, x.own);
     }
     idle = added ? 0 : idle + 1;
   }

@@ -84,6 +84,17 @@ function lavFor(L, seat) {
 const outside = (L) => L.width / 2 + 1.2;
 
 /**
+ * When the trolleys reach a seat: 0..1 of the round's progress. Two trolleys per aisle work from the
+ * front and the back of the cabin towards the middle, so the middle rows are served last.
+ */
+export function serveOrder(L, seat) {
+  const mid = (L.cabin.x0 + L.cabin.x1) / 2;
+  const fromFront = (seat.x - 0.3 - (L.cabin.x0 + 0.4)) / Math.max(0.1, mid - L.cabin.x0 - 0.4);
+  const fromRear = (L.cabin.x1 - 0.4 - 0.3 - seat.x) / Math.max(0.1, L.cabin.x1 - mid - 0.4);
+  return Math.max(0, Math.min(1, Math.min(fromFront, fromRear)));
+}
+
+/**
  * The cabin at `now`.
  * @returns {{
  *   layout: object, pax: { x: number, y: number, type: string, seat: number, seated: boolean, hidden: boolean }[],
@@ -216,8 +227,7 @@ export function cabinScene(state, now) {
     const lastDone = state.service.done.at(-1);
     const trayOut = !!lastDone && lastDone.round !== 'clear';
     plan.occ.forEach((o, i) => {
-      const x = seats[o.seat].x;
-      const covered = x <= front + 0.3 || x >= rear - 0.3;
+      const covered = serveOrder(L, seats[o.seat]) <= p;
       if (kind === 'clear') trays[i] = covered ? 0 : 1;
       else trays[i] = covered || trayOut ? 1 : 0;
     });
