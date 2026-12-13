@@ -1,7 +1,12 @@
 // Virtual Cabin service worker: precache the app shell so the cabin works offline mid-flight.
-// Bump VERSION whenever any cached file changes — clients then get an "update ready" prompt.
-const VERSION = 'vc-1.3.0';
+// Bump VERSION whenever any cached file changes. The new version takes over as soon as its files are
+// cached, and open pages reload onto it when that won't interrupt a flight (see js/app.js).
+const VERSION = 'vc-1.3.1';
 const CACHE = `virtual-cabin-${VERSION}`;
+// Releases whose pages switched version only if the user tapped "Reload" in a 15-second toast, so a
+// phone that kept the tab open could stay on one indefinitely. Taking over from one of these, the
+// worker reloads the open pages itself.
+const LEGACY = new Set(['vc-1.0.0', 'vc-1.1.0', 'vc-1.2.0', 'vc-1.3.0'].map((v) => `virtual-cabin-${v}`));
 
 const ASSETS = [
   './',
@@ -44,15 +49,34 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)));
+  event.waitUntil(
+    caches.open(CACHE)
+      // Straight from the server: the browser's HTTP cache can still hold the previous release's files.
+      .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
+      // Take over without waiting for every tab to close, which on a phone may never happen.
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('virtual-cabin-') && k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim()),
-  );
+  const takeOver = (async () => {
+    const old = (await caches.keys()).filter((k) => k.startsWith('virtual-cabin-') && k !== CACHE);
+    await Promise.all(old.map((k) => caches.delete(k)));
+    await self.clients.claim();
+    return old.some((k) => LEGACY.has(k));
+  })();
+  event.waitUntil(takeOver);
+  // Reload pages left on a legacy release, but only once activation is over: their reload is served
+  // by this worker, so waiting for it inside activate deadlocks (Chromium then closes the tab). The
+  // old page saves its flight on pagehide and the new one resumes it.
+  takeOver.then(async (fromLegacy) => {
+    if (!fromLegacy) return;
+    for (const page of await self.clients.matchAll({ type: 'window' })) {
+      Promise.resolve().then(() => page.navigate(page.url)).catch(() => {
+        /* navigate() unsupported: the page updates the next time it's opened */
+      });
+    }
+  }).catch(() => {});
 });
 
 self.addEventListener('message', (event) => {
