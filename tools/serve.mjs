@@ -18,12 +18,14 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 
-export function startServer(port = 8080) {
+// `root` is a directory, or a function returning one per request (the update test swaps releases).
+export function startServer(port = 8080, { root = ROOT } = {}) {
   const server = createServer(async (req, res) => {
     try {
+      const base = typeof root === 'function' ? root() : root;
       const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-      let filePath = normalize(join(ROOT, urlPath));
-      if (!filePath.startsWith(ROOT)) {
+      let filePath = normalize(join(base, urlPath));
+      if (!filePath.startsWith(base)) {
         res.writeHead(403).end('Forbidden');
         return;
       }

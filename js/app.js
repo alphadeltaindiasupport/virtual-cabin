@@ -638,6 +638,7 @@ function checkMood(f, now) {
 }
 
 function tick() {
+  if (updateReady && canReloadNow()) return reloadForUpdate();
   const now = Date.now();
   const f = ctx.flight;
   if (f?.started && f.phase !== 'COMPLETE') {
@@ -660,33 +661,68 @@ window.addEventListener('pagehide', () => ctx.flight && save());
 
 // ------------------------------------------------------------------ service worker
 
+// A new version installs in the background and takes over at once (sw.js). The page reloads onto it
+// as soon as that interrupts nothing: right away on the home, briefing or logbook screens, otherwise
+// once the flight is over and the report closed. Mid-flight the crew can also reload from the toast.
+const UPDATE_CHECK_MS = 30 * 60_000;
+const RELOAD_VIEW_KEY = 'virtualCabin.reloadView';
+const RELOAD_VIEWS = new Set(['setup', 'briefing', 'logbook']);
+let updateReady = false;
+
+const flying = () => !!ctx.flight?.started && ctx.flight.phase !== 'COMPLETE';
+const canReloadNow = () => !flying() && RELOAD_VIEWS.has(ctx.view) && !$modal.open && !speaker.speaking;
+
+function reloadForUpdate() {
+  updateReady = false;
+  if (ctx.flight) save();
+  try {
+    sessionStorage.setItem(RELOAD_VIEW_KEY, ctx.view);
+  } catch {
+    /* lands on the home screen instead */
+  }
+  location.reload();
+}
+
+function onNewVersion() {
+  if (updateReady) return;
+  updateReady = true;
+  if (canReloadNow()) return reloadForUpdate();
+  actions['sw-update'] = reloadForUpdate;
+  const when = flying() ? 'after this flight' : 'when you leave this screen';
+  toast(`A new version of Virtual Cabin is installed. It switches over ${when}.`, { type: 'info', ttl: 20_000, action: { id: 'sw-update', label: 'Reload now' } });
+}
+
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  // Reload only when the user accepted an update — on first install clients.claim() also fires
-  // controllerchange, and reloading then would throw away whatever they were doing.
-  let updateAccepted = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!updateAccepted) return;
-    updateAccepted = false;
-    if (ctx.flight) save();
-    location.reload();
+  const sw = navigator.serviceWorker;
+  // On a page that loaded without a worker, the first controllerchange is the first install claiming
+  // it: nothing new to load. Every later one is a new version taking over.
+  let controlled = !!sw.controller;
+  sw.addEventListener('controllerchange', () => {
+    if (controlled) onNewVersion();
+    controlled = true;
   });
-  navigator.serviceWorker.register('./sw.js').then((reg) => {
-    const offerUpdate = (worker) => {
-      actions['sw-update'] = () => {
-        updateAccepted = true;
-        worker.postMessage({ type: 'SKIP_WAITING' });
-      };
-      toast('A new version of Virtual Cabin is ready.', { type: 'info', ttl: 15_000, action: { id: 'sw-update', label: 'Reload' } });
-    };
-    if (reg.waiting && navigator.serviceWorker.controller) offerUpdate(reg.waiting);
-    reg.addEventListener('updatefound', () => {
-      const worker = reg.installing;
-      worker?.addEventListener('statechange', () => {
-        if (worker.state === 'installed' && navigator.serviceWorker.controller) offerUpdate(worker);
-      });
+  sw.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+    // A worker left waiting by an older release, which only took over on a tap: let it in now.
+    if (reg.waiting && sw.controller) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    // Phones keep the app open for days; look for a new version whenever it comes back to the front.
+    let lastCheck = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastCheck < UPDATE_CHECK_MS) return;
+      lastCheck = Date.now();
+      reg.update().catch(() => { /* offline: try again next time */ });
     });
   }).catch(() => { /* offline support unavailable; the app still works */ });
+}
+
+function takeReloadView() {
+  try {
+    const view = sessionStorage.getItem(RELOAD_VIEW_KEY);
+    sessionStorage.removeItem(RELOAD_VIEW_KEY);
+    return view;
+  } catch {
+    return null;
+  }
 }
 
 // ------------------------------------------------------------------ boot
@@ -708,6 +744,8 @@ function boot() {
       ctx.view = 'briefing';
     }
   }
+  // Back from an update reload: return to the logbook if that's where the crew was.
+  if (takeReloadView() === 'logbook' && ctx.view === 'setup') ctx.view = 'logbook';
   render();
   setInterval(tick, 1000);
   updateWakeLock();

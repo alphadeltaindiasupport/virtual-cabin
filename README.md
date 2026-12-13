@@ -26,7 +26,7 @@ It's a static Progressive Web App: vanilla JS/HTML/CSS, no backend, no build ste
 | **Landing** | On *Landed*, rate the touchdown: Smooth < 150 fpm · Normal 150–300 · Firm 300–600 · Hard > 600 (frightened passengers and a maintenance write-up) · or Skip. |
 | **Report** | Satisfaction score and grade, a breakdown (service, comfort, punctuality, landing, cabin mood) with every penalty and bonus itemised, a **chart of the cabin mood through the flight** (hover or use the arrow keys for values, or open it as a table) with its lowest moment and why, satisfaction per passenger type, short passenger comments, write-ups, and planned vs actual times. Comments come from the passengers who actually had the best or worst flight, about what shaped it ("Hardly anything to eat on a 6h 45m flight"). |
 | **Logbook** | Every finished flight is saved in `localStorage`: route, times, score, breakdown, write-ups and comments. Export/import as JSON. |
-| **PWA** | Installable, works offline once loaded (except the SimBrief fetch), keeps the screen awake in the cabin, vibrates on alerts, dark and light themes. |
+| **PWA** | Installable, works offline once loaded (except the SimBrief fetch), keeps the screen awake in the cabin, vibrates on alerts, dark and light themes. **Updates itself**: a new version downloads in the background and the app switches to it on its own, straight away if you're not flying, or after the flight (or when you tap *Reload now*) if you are. |
 
 **Announcement audio**: speech plays at the maximum volume the browser allows, so your device's media volume sets the rest. On iPhone, the ring/silent switch can mute it. Speech is on by default and can be turned off in Settings.
 
@@ -100,7 +100,7 @@ Unit tests use Node's built-in test runner (Node ≥ 20) and have no dependencie
 npm run test:e2e
 ```
 
-The end-to-end smoke test flies the sample OFP through the real UI in headless Chromium, using Playwright's fake clock and a mocked SimBrief. It needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`). Screenshots go to `tests/e2e/screenshots/`.
+The end-to-end smoke test flies the sample OFP through the real UI in headless Chromium, using Playwright's fake clock and a mocked SimBrief. The update test then deploys a new version under an open page and checks that it switches over by itself: at once when idle, only on request mid-flight, and from every earlier release (1.0.0–1.3.0) with a flight in progress, which needs those commits in your clone. Both need Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`). Screenshots go to `tests/e2e/screenshots/`.
 
 To turn your own OFP into a fixture:
 
@@ -126,7 +126,11 @@ The app uses only relative paths, so it works at a project URL like `https://<us
 
 The empty `.nojekyll` file tells Pages to serve the files as-is.
 
-**Shipping updates**: the service worker caches the app for offline use. When you change any file, **bump `VERSION` in [`sw.js`](sw.js)** (e.g. `vc-1.3.1`) and push. Open copies of the app then show *"A new version of Virtual Cabin is ready — Reload"*. If you add a new JS/CSS/icon file, also add it to `ASSETS` in `sw.js`; `npm test` fails if you forget.
+**Shipping updates**: the service worker caches the app for offline use. When you change any file, **bump `VERSION` in [`sw.js`](sw.js)** (e.g. `vc-1.3.2`, and `version` in `package.json` to match) and push. Each copy of the app downloads the new version the next time it's opened, or when it comes back to the front after 30 minutes, and switches to it on its own: immediately on the home, briefing and logbook screens, and after the flight if one is under way (with a *Reload now* button in the meantime). Without a `VERSION` bump, nothing reaches phones that already have the app. If you add a new JS/CSS/icon file, also add it to `ASSETS` in `sw.js`; `npm test` fails if you forget.
+
+Releases up to 1.3.0 switched versions only if you tapped *Reload* in a 15-second toast, so a phone that kept the app open could stay on an old version indefinitely. From 1.3.1 on, the service worker reloads those pages itself when it replaces one of those releases (the `LEGACY` list in `sw.js`, which never needs to change).
+
+If a phone still shows an old version, check that the site itself loads: the app keeps working offline from its cache, so it can look fine on a device that already has it while the site is down for everyone else.
 
 **Custom domain (optional)**: add it under *Settings → Pages → Custom domain*. HTTPS is required for installation and service workers; Pages provides it.
 

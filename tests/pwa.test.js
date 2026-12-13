@@ -33,6 +33,19 @@ test('service worker precaches every shipped JS/CSS/icon file', () => {
   assert.match(sw, /url\.origin !== self\.location\.origin\) return/, 'SimBrief requests bypass the cache');
 });
 
+test('service worker takes over on install and moves pages off the tap-to-update releases', () => {
+  const sw = read('sw.js');
+  const install = sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"));
+  assert.match(install, /self\.skipWaiting\(\)/, 'a new version must not wait for every tab to close');
+  assert.match(install, /cache: 'reload'/, 'precache bypasses the HTTP cache');
+  const version = sw.match(/const VERSION = '([^']+)'/)[1];
+  const legacy = [...sw.match(/const LEGACY = new Set\(\[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(legacy, ['vc-1.0.0', 'vc-1.1.0', 'vc-1.2.0', 'vc-1.3.0']);
+  assert.ok(!legacy.includes(version), 'the current release reloads itself; it is not legacy');
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(`vc-${pkg.version}`, version, 'package.json version matches sw.js VERSION');
+});
+
 test('index.html links manifest, icons and uses only relative URLs', () => {
   const html = read('index.html');
   assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
